@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="alert_dialog_title">
+        <item name="android:textSize">@dimen/_16ssp</item>
+        <item name="android:fontFamily">@font/proxima_nova_extrabold</item>
+        <item name="android:textColor">@color/color_heading_one</item>
+    </style>
+</resources>

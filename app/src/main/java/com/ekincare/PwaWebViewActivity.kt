@@ -6,6 +6,8 @@ import androidx.databinding.DataBindingUtil
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
@@ -24,6 +26,7 @@ import com.ekincare.utils.JavaScriptEvaluator
 import com.ekincare.utils.JavaScriptInterfaceee
 import com.ekincare.utils.NetworkUtil
 import com.ekincare.utils.PaymentHandler
+import com.ekincare.utils.MfaManager
 import com.ekincare.utils.PaymentResponseData
 import com.ekincare.utils.PermissionAllowDialog
 import com.ekincare.utils.PermissionUtil.Companion.PERMISSIONS_ACTIVITY
@@ -36,8 +39,10 @@ import com.ekincare.utils.PwaPermissionManager
 import com.ekincare.utils.ReusableChromeClient
 import com.ekincare.utils.ReusableDownloadListener
 import com.ekincare.utils.ReusableWebViewClient
+import com.ekincare.utils.SecurityUtils
 import com.ekincare.utils.WebViewMethodHandler
 import com.ekincare.utils.initialLoadUrl
+import com.ekincare.utils.isDeviceSecure
 import com.ekincare.utils.remove
 import com.ekincare.utils.show
 import com.ekincare.utils.whiteStatus
@@ -79,6 +84,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
         private lateinit var webView: WebView
         private var appInBackground = false
 
+
         private val paymentHandler: PaymentHandler by lazy {
             PaymentHandler(webView)
         }
@@ -115,12 +121,25 @@ class PwaWebViewActivity : AppCompatActivity() ,
                     }
                 }
             } else {
+                if (requestCode == REQUEST_CODE_CONFIRM_DEVICE_CREDENTIALS) {
+                    MfaManager(this).authenticationInProgress = false
+                    MfaManager(this).authenticationPromptShown = false
+                    if (resultCode == RESULT_OK) {
+                        finish()
+                    } else {
+                        if (isDeviceSecure(this)) {
+                            Handler(Looper.getMainLooper()).postDelayed({ MfaManager(this).showAuthenticationPrompt() }, 1000)
+                        }
+                    }
+                } else {
                     webChromeClient2?.onActivityResult(requestCode, resultCode, data)
+                }
             }
         }
 
         override fun onResume() {
             super.onResume()
+            MfaManager(this).authenticationPromptShown = false
         }
 
         override fun onPause() {
@@ -207,6 +226,10 @@ class PwaWebViewActivity : AppCompatActivity() ,
             finish()
         }
     }
+    fun mfa() {
+        val mfaManager = MfaManager(this)
+        mfaManager.performMfa()
+    }
 
         private fun checkUserRequestedDontAskAgain(permission: String) {
             val rationalFlag = !shouldShowRequestPermissionRationale(permission)
@@ -225,7 +248,11 @@ class PwaWebViewActivity : AppCompatActivity() ,
             whiteStatus(this)
             this.window.statusBarColor = ContextCompat.getColor(this, R.color.white)
             binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
+//            if (!SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASH)) {
+//                throw SecurityException("App signature mismatch!")
+//            }
             handleRootCheck()
+            mfa()
             webView = binding.webviewPwa
             webViewMethodHandler = WebViewMethodHandler()
             permissionManager = PwaPermissionManager(this, binding.webviewPwa)
@@ -268,8 +295,8 @@ class PwaWebViewActivity : AppCompatActivity() ,
                 allowFileAccessFromFileURLs = false
                 allowUniversalAccessFromFileURLs = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-
             }
+
             webChromeClient2 = ReusableChromeClient(this)
 
             binding.webviewPwa.apply {

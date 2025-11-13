@@ -3,13 +3,8 @@ package com.ekincare.utils
 import android.app.Activity
 import android.content.Context
 import android.webkit.WebView
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.lifecycleScope
 import com.razorpay.Checkout
 import com.razorpay.PaymentData
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -34,23 +29,15 @@ class PaymentHandler(private val webView: WebView) {
 
     fun startPayment(context: Context, paymentData: PaymentResponseData) {
         val isPluxeePaymentAllowed = paymentData.pluxee_payment ?: false
-        val lifecycleOwner = context as? LifecycleOwner
-        lifecycleOwner?.lifecycleScope?.launch {
-            withContext(Dispatchers.Main) {
-                Checkout.preload(context)
-            }
-        }
-
         val checkout = Checkout()
         val options = createCommonOptions(paymentData)
-
         if (isPluxeePaymentAllowed) {
             val config = createPluxeeConfig()
             options.put("config", config)
         }
-
         try {
-            checkout.setKeyID(PwaKeys.PAYMENT_KEY);
+            //checkout.setKeyID("rzp_test_hh1OMcKpr2K5c0")
+            checkout.setKeyID(PwaKeys.PAYMENT_KEY)
             checkout.open(context as Activity, options)
         } catch (e: Exception) {
             e.printStackTrace()

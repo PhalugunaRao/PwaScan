@@ -21,6 +21,10 @@
     <string name="title_activity_rooted_device_warning">RootedDeviceWarningActivity</string>
     <string name="text_rooted_device_label">Your device seems rooted!</string>
     <string name="text_rooted_device_desc">For security reasons, logging into Ekincare Mobile is not permitted for the devices that have been rooted or jailbroken, or devices that may contain malicious binary code, or devices that may have harmful framework installed.</string>
-
+    <string name="unlock">Unlock ekincare</string>
+    <string name="confirm_pattern">Confirm your screen lock PIN,Pattern or Password</string>
+    <string name="action_reschedule">Reschedule</string>
+    <string name="action_cancel">" Cancel"</string>
+    <string name="ok">"Ok"</string>
 
 </resources>

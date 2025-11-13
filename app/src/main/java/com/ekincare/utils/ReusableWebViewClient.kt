@@ -318,11 +318,11 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
-        view.evaluateJavascript(getLocalStorageDeviceId(view.context),null)
+        view.evaluateJavascript(getLocalStorageDeviceId(view.context,PreferenceHelper(view.context).preF_BIOMETRIC_FLAG),null)
     }
 
     override fun onPageFinished(view: WebView, url: String) {
-        view.evaluateJavascript(getLocalStorageDeviceId(view.context), null)
+        view.evaluateJavascript(getLocalStorageDeviceId(view.context,PreferenceHelper(view.context).preF_BIOMETRIC_FLAG), null)
     }
 
     override fun onReceivedError(

@@ -7,7 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
-import com.ekincare.MyApplication
+import com.ekincare.EkinCareApplication
 
 object PwaKeys {
     const val JS_INTERFACE = "ekincareAndroidInterface"
@@ -28,7 +28,7 @@ object PwaKeys {
 }
 
 fun getStringOutside(stringResId: Int): String? {
-    return MyApplication.instance?.resources?.getString(stringResId)
+    return EkinCareApplication.instance?.resources?.getString(stringResId)
 }
 
 fun permissionBundle(type: String): Bundle {

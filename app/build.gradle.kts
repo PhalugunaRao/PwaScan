@@ -6,13 +6,17 @@ plugins {
 android {
     namespace = "com.ekincare"
     compileSdk = 34
+    val versionMajor = 25
+    val versionMinor = 10
+    val versionPatch = 1
+    val versionCodeNumber = 518
 
     defaultConfig {
         applicationId = "com.ekincare"
-        minSdk = 24
+        minSdk = 30
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = versionCodeNumber
+        versionName = "${versionMajor}.${versionMinor}.${versionPatch}"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -24,7 +28,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

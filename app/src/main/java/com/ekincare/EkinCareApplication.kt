@@ -3,7 +3,7 @@ package com.ekincare
 import android.app.Application
 import android.content.res.Resources
 
-class MyApplication: Application() {
+class EkinCareApplication: Application() {
 
     override fun onCreate() {
         super.onCreate()
@@ -12,14 +12,14 @@ class MyApplication: Application() {
     }
 
     companion object {
-        private var mInstance: MyApplication? = null
+        private var mInstance: EkinCareApplication? = null
         private var res: Resources? = null
         @JvmStatic
         @get:Synchronized
-        val instance: MyApplication?
+        val instance: EkinCareApplication?
             get() {
                 if (mInstance == null) {
-                    mInstance = MyApplication()
+                    mInstance = EkinCareApplication()
                 }
                 return mInstance
             }

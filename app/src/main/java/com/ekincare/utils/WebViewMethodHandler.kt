@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.ekincare.PwaWebViewActivity
 import com.google.gson.Gson
+import kotlin.toString
 
 class WebViewMethodHandler {
     fun handleOnNativeMethod(activity: PwaWebViewActivity, data: String?) {
@@ -54,6 +55,61 @@ class WebViewMethodHandler {
                     when (permission.lowercase()) {
                         "storage" -> handleStoragePermission(activity)
                         "camera" -> handleCameraPermission(activity)
+                    }
+                }
+            }
+            payloadData.first.equals("disableMFA", true) -> {
+                PreferenceHelper(activity.binding.webviewPwa.context).preF_BIOMETRIC_FLAG = false
+                val disableMfaStorage = getLocalStorageDeviceId(
+                    activity.binding.webviewPwa.context,
+                    PreferenceHelper(activity.binding.webviewPwa.context).preF_BIOMETRIC_FLAG
+                )
+                JavaScriptEvaluator.evaluateJavascript(
+                    activity.binding.webviewPwa,
+                    disableMfaStorage,
+                ) {
+                    // Handle the result returned by JavaScript
+                }
+
+                val javascriptCode: String = JavaScriptCodeBuilder.buildCode2(
+                    JavaScriptCodeBuilder.MfaDisableJsonData().toString(),
+                )
+                JavaScriptEvaluator.evaluateJavascript(
+                    activity.binding.webviewPwa,
+                    javascriptCode,
+                ) {
+                }
+            }
+            payloadData.first.equals("enableMFA", true) ||
+                    payloadData.first.equals("defaultEnableMFA", true) -> {
+                if (!isDeviceSecure(activity)) {
+                    // showPopup(activity)
+                    WebPopupUtil.showPopup(activity)
+                } else {
+                    PreferenceHelper(activity.binding.webviewPwa.context).preF_BIOMETRIC_FLAG = true
+                    if (isDeviceSecure(activity)) {
+                        MfaManager(activity).performMfa()
+                    }
+
+                    val enableMfStorage = getLocalStorageDeviceId(
+                        activity.binding.webviewPwa.context,
+                        PreferenceHelper(activity.binding.webviewPwa.context).preF_BIOMETRIC_FLAG,
+                    )
+                    JavaScriptEvaluator.evaluateJavascript(
+                        activity.binding.webviewPwa,
+                        enableMfStorage,
+                    ) {
+                        // Handle the result returned by JavaScript
+                    }
+
+                    val javascriptCode: String = JavaScriptCodeBuilder.buildCode2(
+                        JavaScriptCodeBuilder.MfaConnectedJsonData().toString(),
+                    )
+                    JavaScriptEvaluator.evaluateJavascript(
+                        activity.binding.webviewPwa,
+                        javascriptCode,
+                    ) {
+                        // Handle the result returned by JavaScript
                     }
                 }
             }

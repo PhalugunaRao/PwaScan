@@ -21,7 +21,9 @@ fun getLocalStorageDeviceId(
     val storedValue = getDeviceId(context)
     val localStorageCode = StringBuilder()
     localStorageCode.append("window.localStorage.setItem('X-DEVICE-ID', '$storedValue');\n")
+    localStorageCode.append("window.localStorage.setItem('APP-VERSION', '${context.getAppVersionName()}');\n")
     localStorageCode.append("var data = window.localStorage.getItem('X-DEVICE-ID');\n")
+    localStorageCode.append("var data = window.localStorage.getItem('APP-VERSION');\n")
     localStorageCode.append("console.log(data);\n")
 
     return localStorageCode.toString()

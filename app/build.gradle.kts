@@ -58,5 +58,6 @@ dependencies {
     implementation(libs.picasso2.okhttp3.downloader)
     implementation (libs.intuit.sdp)
     implementation (libs.intuit.ssp)
+    implementation (libs.rootbeer.lib)
 
 }

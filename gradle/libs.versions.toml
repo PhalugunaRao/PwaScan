@@ -12,6 +12,7 @@ kotlinxCoroutinesAndroid = "1.7.3"
 material = "1.12.0"
 activity = "1.9.0"
 constraintlayout = "2.1.4"
+rootbeerLib = "0.1.1"
 webkit = "1.11.0"
 picasso2Okhttp3Downloader = "1.1.0"
 playServicesLocation = "21.3.0"
@@ -35,6 +36,7 @@ play-services-location = { group = "com.google.android.gms", name = "play-servic
 
 intuit-sdp = "com.intuit.sdp:sdp-android:1.0.6"
 intuit-ssp = "com.intuit.ssp:ssp-android:1.0.6"
+rootbeer-lib = { module = "com.scottyab:rootbeer-lib", version.ref = "rootbeerLib" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

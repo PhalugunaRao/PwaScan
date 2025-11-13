@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">PwaTestDemo</string>
+    <string name="app_name">ekincare</string>
     <string name="no_connection_desc">We were unable to fetch your data. Please try refreshing again by clicking below</string>
     <string name="grant_permission">Grant permission</string>
     <string name="permission_required">Permission required</string>
@@ -18,5 +18,9 @@
     <string name="permission_physical_title">Allow Physical Activity access</string>
     <string name="permission_physical_desc">ekincare require access to physical activity to track your steps</string>
     <string name="congratulations">Congratulations!!</string>
+    <string name="title_activity_rooted_device_warning">RootedDeviceWarningActivity</string>
+    <string name="text_rooted_device_label">Your device seems rooted!</string>
+    <string name="text_rooted_device_desc">For security reasons, logging into Ekincare Mobile is not permitted for the devices that have been rooted or jailbroken, or devices that may contain malicious binary code, or devices that may have harmful framework installed.</string>
+
 
 </resources>

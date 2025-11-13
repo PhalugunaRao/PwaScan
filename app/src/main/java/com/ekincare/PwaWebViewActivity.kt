@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.ekincare.R
 import com.ekincare.databinding.WebActivityBinding
+import com.ekincare.ui.RootedDeviceWarningActivity
 import com.ekincare.utils.JavaScriptCodeBuilder
 import com.ekincare.utils.JavaScriptEvaluator
 import com.ekincare.utils.JavaScriptInterfaceee
@@ -42,6 +43,7 @@ import com.ekincare.utils.show
 import com.ekincare.utils.whiteStatus
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
+import com.scottyab.rootbeer.RootBeer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -196,6 +198,16 @@ class PwaWebViewActivity : AppCompatActivity() ,
             }
         }
 
+    private fun handleRootCheck() {
+        val rootBeer = RootBeer(this)
+        if (rootBeer.isRooted) {
+            startActivity(
+                Intent(this, RootedDeviceWarningActivity::class.java)
+            )
+            finish()
+        }
+    }
+
         private fun checkUserRequestedDontAskAgain(permission: String) {
             val rationalFlag = !shouldShowRequestPermissionRationale(permission)
             if (rationalFlag) {
@@ -213,6 +225,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             whiteStatus(this)
             this.window.statusBarColor = ContextCompat.getColor(this, R.color.white)
             binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
+            handleRootCheck()
             webView = binding.webviewPwa
             webViewMethodHandler = WebViewMethodHandler()
             permissionManager = PwaPermissionManager(this, binding.webviewPwa)

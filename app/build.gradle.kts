@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.ekincare"
-    compileSdk = 34
+    compileSdk = 35
     val versionMajor = 25
     val versionMinor = 10
     val versionPatch = 1
@@ -14,7 +14,7 @@ android {
     defaultConfig {
         applicationId = "com.ekincare"
         minSdk = 30
-        targetSdk = 34
+        targetSdk = 35
         versionCode = versionCodeNumber
         versionName = "${versionMajor}.${versionMinor}.${versionPatch}"
 

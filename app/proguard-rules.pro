@@ -20,4 +20,51 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 -keep class com.ekincare.ui.** { *; }
--keep class com.ekincare.util.** { *; }
+-keep class com.ekincare.utils.** { *; }
+# Prevent R8 from leaving Data object members always null
+-keepclassmembers,allowobfuscation class * {
+  @com.google.gson.annotations.SerializedName <fields>;
+}
+# Retain generic signatures of TypeToken and its subclasses with R8 version 3.0 and higher.
+-keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
+-keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+
+# R8
+-keep class androidx.core.app.CoreComponentFactory { <init>(); }
+
+# R8
+-keep class androidx.core.app.CoreComponentFactory { <init>(); }
+-keep class androidx.core.graphics.drawable.** { *; }
+
+
+# Junit
+-dontwarn android.test.**
+
+-dontwarn com.razorpay.**
+-keep class com.razorpay.** {*;}
+
+-keepclasseswithmembers class * {
+  public void onPayment*(...);
+}
+
+# Resource // check this once
+#Keep the R
+-keepclassmembers class **.R$* {
+    public static <fields>;
+}
+
+-assumenosideeffects class android.util.Log {
+  public static *** v(...);
+  public static *** d(...);
+  public static *** i(...);
+  public static *** w(...);
+  public static *** e(...);
+}
+
+-printseeds seeds.txt
+
+-printusage usage.txt
+
+-printmapping mapping.txt
+#-printmapping build/outputs/mapping/release/mapping.txt
+

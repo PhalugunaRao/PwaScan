@@ -10,7 +10,7 @@ import android.widget.Toast
 
 fun initialLoadUrl(): String {
     // You have to update url URl
-    return "https://app.ekincare.com"
+    return "https://app-test.ekincare.com/"
 
 }
 

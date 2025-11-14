@@ -248,10 +248,11 @@ class PwaWebViewActivity : AppCompatActivity() ,
             whiteStatus(this)
             this.window.statusBarColor = ContextCompat.getColor(this, R.color.white)
             binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
-//            if (!SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASH)) {
-//                throw SecurityException("App signature mismatch!")
-//            }
+            if (!SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASH)) {
+                throw SecurityException("App signature mismatch!")
+            }
             handleRootCheck()
+
             mfa()
             webView = binding.webviewPwa
             webViewMethodHandler = WebViewMethodHandler()

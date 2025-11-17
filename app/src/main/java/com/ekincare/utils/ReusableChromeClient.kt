@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.provider.MediaStore
 import android.util.Log
@@ -17,6 +19,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.core.content.FileProvider
 import com.ekincare.BuildConfig
+import com.ekincare.PwaWebViewActivity
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -27,6 +30,7 @@ class ReusableChromeClient(
 ) : WebChromeClient() {
     private var mUploadMessage: ValueCallback<Array<Uri>>? = null
     private var mCameraPhotoPath: String? = null
+    private var isReloading = false
 
     override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
         val transport = resultMsg.obj as WebView.WebViewTransport
@@ -57,6 +61,20 @@ class ReusableChromeClient(
     }
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+        val msg = consoleMessage.message()
+        println("===msg====$msg")
+        if (!isReloading && msg != null && msg.contains("Uncaught SecurityError") && msg.contains("localStorage")) {
+            isReloading = true
+            val myWebView = (mActivity as PwaWebViewActivity).getWebView()
+            myWebView.post {
+                myWebView.clearCache(true)
+                myWebView.clearHistory()
+                myWebView.clearFormData()
+                mActivity.reloadLoadUrl()
+                Handler(Looper.getMainLooper()).postDelayed({ isReloading = false }, 3000)
+            }
+            return true
+        }
         return super.onConsoleMessage(consoleMessage)
     }
 

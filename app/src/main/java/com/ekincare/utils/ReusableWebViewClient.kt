@@ -3,10 +3,14 @@ package com.ekincare.utils
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
+import android.net.Uri
+import android.net.http.SslError
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import com.ekincare.PwaWebViewActivity
 import okhttp3.Cache
 import okhttp3.OkHttpClient
@@ -52,6 +56,29 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
             }
         }
         return super.shouldInterceptRequest(view, request)
+    }
+
+    override fun shouldOverrideUrlLoading(
+        view: WebView?,
+        request: WebResourceRequest?
+    ): Boolean {
+        val url = request?.url.toString()
+        println("====url===$url")
+
+        // Block if not HTTPS
+        if (!url.startsWith("https://")) return true
+
+        // Parse host
+        val host = request?.url?.host ?: return true
+
+        // Allow ekincare.com and subdomains only
+        if (host == "ekincare.com" || host.endsWith(".ekincare.com")) {
+            return false // allow
+        }
+
+        // Block everything else
+        Toast.makeText(view?.context, "Blocked: Only ekincare.com allowed", Toast.LENGTH_SHORT).show()
+        return true
     }
 
     private fun cacheResource(url: String) {
@@ -291,10 +318,6 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
             url.startsWith("tel:") -> handlePhoneNumber(url, view.context)
             url.startsWith("mailto:") -> handleEmail(url, view.context)
             url.startsWith("sms:") -> handleSms(url, view.context)
-            url.startsWith("https://www.icliniq.com") ||
-                url.startsWith("https://teams.microsoft.com") ||
-                url.startsWith("https://maps.google.com") ->
-                handleExternalUrl(url, context)
             else -> loadUrl(view, url)
         }
         return true
@@ -323,6 +346,11 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
     override fun onPageFinished(view: WebView, url: String) {
         view.evaluateJavascript(getLocalStorageDeviceId(view.context,PreferenceHelper(view.context).preF_BIOMETRIC_FLAG), null)
+    }
+
+    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+        super.onReceivedSslError(view, handler, error)
+        handler?.cancel()
     }
 
     override fun onReceivedError(

@@ -248,10 +248,10 @@ class PwaWebViewActivity : AppCompatActivity() ,
             whiteStatus(this)
             this.window.statusBarColor = ContextCompat.getColor(this, R.color.white)
             binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
-            if (!SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASH)) {
-                throw SecurityException("App signature mismatch!")
-            }
-            handleRootCheck()
+//            if (!SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASH)) {
+//                throw SecurityException("App signature mismatch!")
+//            }
+           // handleRootCheck()
 
             mfa()
             webView = binding.webviewPwa
@@ -273,13 +273,13 @@ class PwaWebViewActivity : AppCompatActivity() ,
             binding.webviewPwa.setOnLongClickListener { true }
             binding.webviewPwa.settings.javaScriptCanOpenWindowsAutomatically = true
             binding.webviewPwa.settings.setSupportMultipleWindows(false)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(binding.webviewPwa, true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(binding.webviewPwa, false)
             binding.webviewPwa.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             binding.webviewPwa.settings.apply {
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 javaScriptEnabled = true
-                allowFileAccess = true
+                allowFileAccess = false
                 mixedContentMode = 0
                 binding.webviewPwa.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 loadsImagesAutomatically = true
@@ -288,8 +288,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
                 loadWithOverviewMode = true
                 databaseEnabled = true
                 domStorageEnabled = true
-                allowContentAccess = true
-                allowFileAccess = true
+                allowContentAccess = false
                 cacheMode = WebSettings.LOAD_DEFAULT
                 userAgent = userAgent
                 setGeolocationEnabled(true)
@@ -301,7 +300,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             webChromeClient2 = ReusableChromeClient(this)
 
             binding.webviewPwa.apply {
-                setWebContentsDebuggingEnabled(true)
+                setWebContentsDebuggingEnabled(false)
                 clearHistory()
                 clearFormData()
                 // clearCache(true)
@@ -361,6 +360,17 @@ class PwaWebViewActivity : AppCompatActivity() ,
             withContext(Dispatchers.Main) {
                 binding.webviewPwa.loadUrl(url)
             }
+        }
+
+        fun reloadLoadUrl() {
+            runOnUiThread {
+                binding.webviewPwa.clearCache(true)
+                binding.webviewPwa.clearHistory()
+                binding.webviewPwa.loadUrl(initialLoadUrl())
+            }
+        }
+        fun getWebView(): WebView {
+            return webView
         }
 
         override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

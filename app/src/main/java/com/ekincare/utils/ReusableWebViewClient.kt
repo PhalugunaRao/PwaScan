@@ -13,6 +13,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import com.ekincare.PwaWebViewActivity
 import okhttp3.Cache
+import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -28,35 +29,111 @@ import java.util.regex.Pattern
 class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
     private val okHttpClient: OkHttpClient
+
     init {
-        val cacheSize = (10 * 1024 * 1024).toLong() // Specify the cache size (e.g., 10 MB)
+        val certificatePinner = CertificatePinner.Builder()
+            .add(
+                "app-test.ekincare.com",
+                "sha256/zt44dToWRhjdjrI6hRzna0CQGw54BQkY2oPpwMMdP9U=",
+                "sha256/bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4="
+            )
+            .add(
+                "staging.ekincare.com",
+                "sha256/kTYR5SBk7bgJj4IIfSrj03izBWQ1PXurvi4t4H40Dis=",
+                "sha256/bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4="
+            )
+            .build()
+
+        val cacheSize = 10L * 1024 * 1024
         val cacheDirectory = File(context.cacheDir, "webview_cache")
         val cache = Cache(cacheDirectory, cacheSize)
+
         okHttpClient = OkHttpClient.Builder()
             .cache(cache)
+            .certificatePinner(certificatePinner)
             .build()
     }
+
+//    override fun shouldInterceptRequest(
+//        view: WebView?,
+//        request: WebResourceRequest?,
+//    ): WebResourceResponse? {
+//        val url = request?.url.toString()
+//        if (isImageResource(request) || isJsResource(request) || isCssResource(request) || isSvgResource(request)) {
+//            // Check if the resource is available in the cache directory
+//            val cachedResponse = loadFromCacheOrResource(url)
+//            // val cachedResponse = loadFromCache(url)
+//            if (cachedResponse != null) {
+//                return cachedResponse
+//            } else {
+//                // Cache the resource if it's not already cached
+//                if (url.contains(initialLoadUrl())) {
+//                    cacheResource(url)
+//                }
+//            }
+//        }
+//        return super.shouldInterceptRequest(view, request)
+//    }
 
     override fun shouldInterceptRequest(
         view: WebView?,
         request: WebResourceRequest?,
     ): WebResourceResponse? {
+
         val url = request?.url.toString()
-        if (isImageResource(request) || isJsResource(request) || isCssResource(request) || isSvgResource(request)) {
-            // Check if the resource is available in the cache directory
+
+        // Only intercept assets (JS, CSS, IMG, SVG, PWA resources)
+        if (isImageResource(request) || isJsResource(request) ||
+            isCssResource(request) || isSvgResource(request)) {
+
+            // 1️⃣ Try to load from cache
             val cachedResponse = loadFromCacheOrResource(url)
-            // val cachedResponse = loadFromCache(url)
             if (cachedResponse != null) {
                 return cachedResponse
-            } else {
-                // Cache the resource if it's not already cached
-                if (url.contains(initialLoadUrl())) {
-                    cacheResource(url)
+            }
+
+            // 2️⃣ If not cached → Download using OkHttp + SSL Pinning
+            if (url.contains(initialLoadUrl())) {
+                val response = fetchWithOkHttpPinned(url)
+                if (response != null) {
+                    //saveToCache(url, response.data)   // Store downloaded file
+                    return response
                 }
             }
         }
+
         return super.shouldInterceptRequest(view, request)
     }
+
+
+
+
+    private fun fetchWithOkHttpPinned(url: String): WebResourceResponse? {
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .build()
+
+            // 🔐 SSL Pinning happens here automatically
+            val response = okHttpClient.newCall(request).execute()
+
+            if (!response.isSuccessful) return null
+
+            val mime = getMimeType(url)
+            val inputStream = response.body()?.byteStream()
+
+            WebResourceResponse(
+                mime,
+                "UTF-8",
+                inputStream
+            )
+
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+
 
     override fun shouldOverrideUrlLoading(
         view: WebView?,
@@ -80,6 +157,40 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
         Toast.makeText(view?.context, "Blocked: Only ekincare.com allowed", Toast.LENGTH_SHORT).show()
         return true
     }
+
+    private fun saveToCache(url: String, inputStream: InputStream) {
+        try {
+            val cacheDirectory = File(context.cacheDir, "webview_cache")
+            if (!cacheDirectory.exists()) {
+                cacheDirectory.mkdirs()
+            }
+
+            val file = File(cacheDirectory, getCacheFilename(url))
+            if (!file.exists()) {
+
+                val outputStream = FileOutputStream(file)
+
+                inputStream.copyTo(outputStream)
+
+                inputStream.close()
+                outputStream.close()
+
+                // If HTML → recursively download linked resources
+                if (isHtmlResource(url)) {
+                    val htmlContent = loadContentFromFile(file)
+                    val additionalUrls = extractAdditionalUrls(htmlContent)
+
+                    for (additionalUrl in additionalUrls) {
+                        cacheResource(additionalUrl)
+                    }
+                }
+            }
+
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
 
     private fun cacheResource(url: String) {
         try {
@@ -350,6 +461,7 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
     override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
         super.onReceivedSslError(view, handler, error)
+        println("====onReceivedSslError===$error")
         handler?.cancel()
     }
 

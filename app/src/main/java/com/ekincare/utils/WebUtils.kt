@@ -10,7 +10,11 @@ import android.widget.Toast
 
 fun initialLoadUrl(): String {
     // You have to update url URl
+    //return "https://app-test.ekincare.com/"
     return "https://app-test.ekincare.com/"
+
+   // return "https://pr-4707.dbxtbhegnbvf3.amplifyapp.com"
+   // return "https://app.ekincare.com/"
 
 }
 
@@ -32,6 +36,29 @@ fun getLocalStorageDeviceId(
 
     return localStorageCode.toString()
 }
+
+//fun getLocalStorageDeviceId(
+//    context: Context,
+//    prefBiometricFlag: Boolean
+//): String {
+//    val storedValue = getDeviceId(context)
+//    val appVersion = context.getAppVersionName()
+//
+//    return """
+//        try {
+//            window.localStorage.setItem('X-DEVICE-ID', '$storedValue');
+//            window.localStorage.setItem('APP-VERSION', '$appVersion');
+//            window.localStorage.setItem('MFAEnabled', '$prefBiometricFlag');
+//
+//            console.log('X-DEVICE-ID:', window.localStorage.getItem('X-DEVICE-ID'));
+//            console.log('APP-VERSION:', window.localStorage.getItem('APP-VERSION'));
+//            console.log('MFAEnabled:', window.localStorage.getItem('MFAEnabled'));
+//        } catch(e) {
+//            console.warn('localStorage not available:', e);
+//        }
+//    """.trimIndent()
+//}
+
 
 
 

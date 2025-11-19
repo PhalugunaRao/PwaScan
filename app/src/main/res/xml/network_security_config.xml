@@ -1,20 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="true">ekincare.com</domain>
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-        <pin-set expiration="2026-11-14">
-            <pin digest="SHA-256">B2SFDckUyJBCeF4Kx50sa9vzbJ9wkj5Mj+4rv8UkDWs=</pin>
-        </pin-set>
-    </domain-config>
+<!--    <domain-config cleartextTrafficPermitted="false">-->
+<!--        <domain includeSubdomains="true">ekincare.com</domain>-->
+<!--        <trust-anchors>-->
+<!--            <certificates src="system" />-->
+<!--        </trust-anchors>-->
+<!--        <pin-set expiration="2026-11-14">-->
+<!--            <pin digest="SHA-256">B2SFDckUyJBCeF4Kx50sa9vzbJ9wkj5Mj+4rv8UkDWs=</pin>-->
+<!--        </pin-set>-->
+<!--    </domain-config>-->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">staging.ekincare.com</domain>
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
         <pin-set expiration="2026-01-19">
+            <pin digest="SHA-256">kTYR5SBk7bgJj4IIfSrj03izBWQ1PXurvi4t4H40Dis=</pin>
+            <pin digest="SHA-256">bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">app-test.ekincare.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+        <pin-set expiration="2026-11-14">
+            <pin digest="SHA-256">zt44dToWRhjdjrI6hRzna0CQGw54BQkY2oPpwMMdP9U=</pin>
             <pin digest="SHA-256">bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4=</pin>
         </pin-set>
     </domain-config>

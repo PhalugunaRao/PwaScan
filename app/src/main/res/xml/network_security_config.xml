@@ -1,32 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-<!--    <domain-config cleartextTrafficPermitted="false">-->
-<!--        <domain includeSubdomains="true">ekincare.com</domain>-->
-<!--        <trust-anchors>-->
-<!--            <certificates src="system" />-->
-<!--        </trust-anchors>-->
-<!--        <pin-set expiration="2026-11-14">-->
-<!--            <pin digest="SHA-256">B2SFDckUyJBCeF4Kx50sa9vzbJ9wkj5Mj+4rv8UkDWs=</pin>-->
-<!--        </pin-set>-->
-<!--    </domain-config>-->
-    <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="true">staging.ekincare.com</domain>
+    <!-- System CAs only (no user-installed CAs), no cleartext. -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
-        <pin-set expiration="2026-01-19">
-            <pin digest="SHA-256">kTYR5SBk7bgJj4IIfSrj03izBWQ1PXurvi4t4H40Dis=</pin>
-            <pin digest="SHA-256">bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4=</pin>
-        </pin-set>
-    </domain-config>
+    </base-config>
+
+    <!-- Pins Amazon CA keys (ACM). Covers app., app-test., staging. and every other subdomain.
+         Keep in sync with com.ekincare.sec.PinGuard.PINS. Bump expiration before it passes. -->
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="true">app-test.ekincare.com</domain>
+        <domain includeSubdomains="true">ekincare.com</domain>
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
-        <pin-set expiration="2026-11-14">
-            <pin digest="SHA-256">zt44dToWRhjdjrI6hRzna0CQGw54BQkY2oPpwMMdP9U=</pin>
-            <pin digest="SHA-256">bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4=</pin>
+        <pin-set expiration="2030-06-30">
+            <pin digest="SHA-256">G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=</pin> <!-- Amazon RSA 2048 M04 -->
+            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin> <!-- Amazon Root CA 1 -->
+            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin> <!-- Amazon Root CA 2 -->
+            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin> <!-- Amazon Root CA 3 -->
+            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin> <!-- Amazon Root CA 4 -->
         </pin-set>
     </domain-config>
 </network-security-config>

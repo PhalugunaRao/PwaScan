@@ -14,6 +14,7 @@ import android.widget.Toast
 import com.ekincare.PwaWebViewActivity
 import okhttp3.Cache
 import okhttp3.CertificatePinner
+import com.ekincare.sec.PinGuard
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -26,22 +27,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.regex.Pattern
 
+
+import androidx.core.net.toUri
+
+
 class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
     private val okHttpClient: OkHttpClient
 
     init {
+        val pins = PinGuard.PINS.map { "sha256/$it" }.toTypedArray()
         val certificatePinner = CertificatePinner.Builder()
-            .add(
-                "app-test.ekincare.com",
-                "sha256/zt44dToWRhjdjrI6hRzna0CQGw54BQkY2oPpwMMdP9U=",
-                "sha256/bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4="
-            )
-            .add(
-                "staging.ekincare.com",
-                "sha256/kTYR5SBk7bgJj4IIfSrj03izBWQ1PXurvi4t4H40Dis=",
-                "sha256/bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4="
-            )
+            .add("ekincare.com", *pins)
+            .add("*.ekincare.com", *pins)
             .build()
 
         val cacheSize = 10L * 1024 * 1024
@@ -81,6 +79,13 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
     ): WebResourceResponse? {
 
         val url = request?.url.toString()
+
+        // SSL pinning for WebView traffic: WebView ignores our pins, so verify the host's
+        // certificate ourselves before letting any request to it through (runs on WebView IO thread).
+        val host = request?.url?.host
+        if (PinGuard.isPinnedHost(host) && !PinGuard.isTrusted(host!!)) {
+            return blockedResponse()
+        }
 
         // Only intercept assets (JS, CSS, IMG, SVG, PWA resources)
         if (isImageResource(request) || isJsResource(request) ||
@@ -459,11 +464,47 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
         view.evaluateJavascript(getLocalStorageDeviceId(view.context,PreferenceHelper(view.context).preF_BIOMETRIC_FLAG), null)
     }
 
-    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-        super.onReceivedSslError(view, handler, error)
-        println("====onReceivedSslError===$error")
+//    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+//        super.onReceivedSslError(view, handler, error)
+//        println("====onReceivedSslError===$error")
+//        handler?.cancel()
+//    }
+
+//    override fun onReceivedSslError(
+//        view: WebView?,
+//        handler: SslErrorHandler?,
+//        error: SslError?
+//    ) {
+//        val cert = error?.certificate?.x509Certificate
+//        val spkiHash = cert?.let { getPublicKeyPin(it) }
+//
+//         val validPins = setOf(
+//             "zt44dToWRhjdjrI6hRzna0CQGw54BQkY2oPpwMMdP9U=",
+//             "kTYR5SBk7bgJj4IIfSrj03izBWQ1PXurvi4t4H40Dis=",
+//             "bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4="
+//        )
+//
+//
+//        if (spkiHash != null && validPins.contains(spkiHash)) {
+//            handler?.proceed() // certificate is trusted
+//        } else {
+//            handler?.cancel()  // reject connection (MITM or rotated cert)
+//        }
+//    }
+
+    // Never proceed on an invalid certificate: a cert error is either an attack or a server misconfig.
+    override fun onReceivedSslError(
+        view: WebView?,
+        handler: SslErrorHandler?,
+        error: SslError?
+    ) {
         handler?.cancel()
     }
+
+    private fun blockedResponse() = WebResourceResponse(
+        "text/html", "UTF-8", 403, "Forbidden", emptyMap(),
+        "<html><body style='font-family:sans-serif;text-align:center;padding-top:40%'><h3>Secure connection could not be verified.</h3><p>Please disable any proxy or VPN and try again.</p></body></html>".byteInputStream()
+    )
 
     override fun onReceivedError(
         view: WebView,

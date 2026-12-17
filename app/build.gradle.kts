@@ -6,10 +6,11 @@ plugins {
 android {
     namespace = "com.ekincare"
     compileSdk = 35
-    val versionMajor = 25
-    val versionMinor = 10
+    ndkVersion = "28.2.13676358"
+    val versionMajor = 26
+    val versionMinor = 11
     val versionPatch = 1
-    val versionCodeNumber = 518
+    val versionCodeNumber = 556
 
     defaultConfig {
         applicationId = "com.ekincare"
@@ -35,6 +36,12 @@ android {
                 "proguard-rules.pro"
             )
 
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
     compileOptions {

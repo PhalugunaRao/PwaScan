@@ -48,7 +48,8 @@ import com.ekincare.utils.show
 import com.ekincare.utils.whiteStatus
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
-import com.scottyab.rootbeer.RootBeer
+import com.ekincare.sec.EnvGuard
+import com.ekincare.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -139,6 +140,8 @@ class PwaWebViewActivity : AppCompatActivity() ,
 
         override fun onResume() {
             super.onResume()
+            // Re-check: Frida/hooks are often attached after launch.
+            if (handleRootCheck()) return
             MfaManager(this).authenticationPromptShown = false
         }
 
@@ -217,14 +220,15 @@ class PwaWebViewActivity : AppCompatActivity() ,
             }
         }
 
-    private fun handleRootCheck() {
-        val rootBeer = RootBeer(this)
-        if (rootBeer.isRooted) {
-            startActivity(
-                Intent(this, RootedDeviceWarningActivity::class.java)
-            )
-            finish()
-        }
+    // Returns true if device is compromised (root / hook framework / Frida) and app was closed.
+    private fun handleRootCheck(): Boolean {
+        if (!EnvGuard.isCompromised(this)) return false
+        startActivity(
+            Intent(this, RootedDeviceWarningActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        )
+        finishAffinity()
+        return true
     }
     fun mfa() {
         val mfaManager = MfaManager(this)
@@ -248,10 +252,13 @@ class PwaWebViewActivity : AppCompatActivity() ,
             whiteStatus(this)
             this.window.statusBarColor = ContextCompat.getColor(this, R.color.white)
             binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
-            if (!SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASH)) {
-                throw SecurityException("App signature mismatch!")
+            // Block repackaged / re-signed APKs. Skipped in debug (debug keystore has a different cert).
+            if (!BuildConfig.DEBUG && !SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASHES)) {
+                finishAffinity()
+                return
             }
-           // handleRootCheck()
+            if (handleRootCheck()) return
+            EnvGuard.startWatchdog()
 
             mfa()
             webView = binding.webviewPwa

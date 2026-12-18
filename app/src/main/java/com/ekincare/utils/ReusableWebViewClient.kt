@@ -11,6 +11,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import com.ekincare.BuildConfig
 import com.ekincare.PwaWebViewActivity
 import okhttp3.Cache
 import okhttp3.CertificatePinner
@@ -48,7 +49,7 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
         okHttpClient = OkHttpClient.Builder()
             .cache(cache)
-            .certificatePinner(certificatePinner)
+            .apply { if (BuildConfig.SSL_PINNING) certificatePinner(certificatePinner) } // off only in -PsslOff VAPT builds
             .build()
     }
 
@@ -83,7 +84,7 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
         // SSL pinning for WebView traffic: WebView ignores our pins, so verify the host's
         // certificate ourselves before letting any request to it through (runs on WebView IO thread).
         val host = request?.url?.host
-        if (PinGuard.isPinnedHost(host) && !PinGuard.isTrusted(host!!)) {
+        if (BuildConfig.SSL_PINNING && PinGuard.isPinnedHost(host) && !PinGuard.isTrusted(host!!)) {
             return blockedResponse()
         }
 

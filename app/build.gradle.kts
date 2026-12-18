@@ -20,6 +20,18 @@ android {
         versionName = "${versionMajor}.${versionMinor}.${versionPatch}"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // VAPT test builds only. Default (no flags) = production: everything ON.
+        //   ./gradlew assembleRelease -PsslOff            -> ssl_off_with_root_check
+        //   ./gradlew assembleRelease -ProotOff           -> ssl_on_without_root_check
+        //   ./gradlew assembleRelease -PsslOff -ProotOff  -> ssl_off_without_root_check
+        // NEVER upload a build made with these flags to the Play Store.
+        val sslOff = project.hasProperty("sslOff")
+        val rootOff = project.hasProperty("rootOff")
+        buildConfigField("boolean", "SSL_PINNING", (!sslOff).toString())
+        buildConfigField("boolean", "ROOT_CHECK", (!rootOff).toString())
+        manifestPlaceholders["networkSecurityConfig"] =
+            if (sslOff) "@xml/network_security_config_vapt" else "@xml/network_security_config"
     }
     buildFeatures {
         dataBinding = true

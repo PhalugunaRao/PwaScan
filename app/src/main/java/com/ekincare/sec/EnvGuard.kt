@@ -16,6 +16,9 @@ internal object EnvGuard {
 
     // Layer 1: RootBeer. Layer 2: Kotlin checks. Layer 3: native raw-syscall checks.
     fun isCompromised(ctx: Context): Boolean =
+        BuildConfig.ROOT_CHECK && rootChecks(ctx) // ROOT_CHECK false only in -ProotOff VAPT builds
+
+    private fun rootChecks(ctx: Context): Boolean =
         runCatching { RootBeer(ctx).isRooted }.getOrDefault(false) ||
             suPresent() ||
             Build.TAGS?.contains("test-keys") == true ||
@@ -35,7 +38,7 @@ internal object EnvGuard {
 
     /** Native watchdog: re-checks every 5 s, silently kills the process if Frida/root appears later. */
     fun startWatchdog() {
-        if (!BuildConfig.DEBUG && nativeLoaded) runCatching { N.b() }
+        if (BuildConfig.ROOT_CHECK && !BuildConfig.DEBUG && nativeLoaded) runCatching { N.b() }
     }
 
     private fun suPresent(): Boolean {

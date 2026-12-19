@@ -63,11 +63,17 @@ class PinGuardTest {
         }
     }
 
-    @Test fun appTestHasPrimaryAndBackupOnly() {
+    @Test fun appTestHasLeafIntermediateAndAmazonRoots() {
         val pins = PinGuard.hostPins.getValue("app-test.ekincare.com")
-        org.junit.Assert.assertEquals(2, pins.size)
+        org.junit.Assert.assertEquals(6, pins.size)
         assertTrue("DbVD8yLuKL8BwQQ8+YQ//UX2phOmSTv1q3t91C1hSww=" in pins)
         assertTrue("G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=" in pins)
+    }
+
+    // An ACM renewal can move to another Amazon intermediate; the root pin keeps the app working.
+    @Test fun everyHostSurvivesIntermediateRotation() {
+        val amazonRoot1 = "++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI="
+        for ((host, pins) in PinGuard.hostPins) assertTrue("$host lacks Amazon Root CA 1", amazonRoot1 in pins)
     }
 
     @Test fun missingPeerCertificatesFailClosed() {

@@ -13,7 +13,8 @@ if grep -q '<pin-set expiration=' "$NSC"; then echo "FAIL: expiring pins"; exit 
 fail=0
 for h in $HOSTS; do
   PINS=$(awk -v name=">$h<" 'index($0,name){found=1} /<\/domain-config>/{found=0} found && /<pin digest=/{print}' "$NSC" | sed 's/.*">//;s/<.*//')
-  # Native clients accept only the leaf and intermediate for hosts with dedicated keys.
+  # Check the leaf + intermediate pins (first two) match the live chain: early warning before a renewal.
+  # The app also accepts Amazon roots (backup), so a mismatch here means "refresh pins", not an outage.
   if [[ "$h" != "static.ekincare.com" ]]; then
     PINS=$(head -2 <<<"$PINS")
   fi

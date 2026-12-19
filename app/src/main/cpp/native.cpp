@@ -3,7 +3,7 @@
 // - Raw syscalls on arm64 (svc #0), so hooks on libc open/read/access don't blind the checks.
 // - All strings XOR-encoded at compile time, so `strings libkc.so` reveals nothing to search for.
 // - JNI methods registered in JNI_OnLoad (no Java_com_... exported symbols to find).
-// - Watchdog thread re-checks every 1 s. Frida/hook hit: wipe app data + kill. Root hit: silent kill.
+// - Watchdog starts itself in JNI_OnLoad (release), not from Java; re-checks every 1 s. Frida/hook hit: wipe app data + kill. Root hit: silent kill.
 // - Frida/hook checks run in every release build, independent of ROOT_CHECK (mirrors iOS).
 // ponytail: still bypassable by a determined reverser (patch the .so / hook svc). Real fix = Play Integrity on backend.
 #include <jni.h>
@@ -287,9 +287,18 @@ bool jni_failed(JNIEnv *env) {
     __builtin_unreachable();
 }
 
+// Set per build type from Gradle (app/build.gradle.kts). Debug builds: KC_ENFORCE 0, so a debugger or
+// emulator never trips the self-started watchdog. KC_ROOT 0 only in -ProotOff VAPT builds.
+#ifndef KC_ENFORCE
+#define KC_ENFORCE 0
+#endif
+#ifndef KC_ROOT
+#define KC_ROOT 1
+#endif
+
 JavaVM *g_vm = nullptr;
-jobject g_ctx = nullptr;  // application context, global ref held for the watchdog
-bool g_full = false;      // watchdog also checks root (ROOT_CHECK builds)
+jobject g_ctx = nullptr;     // application context (global ref) for the wipe; set later from Java
+const bool g_full = KC_ROOT; // compile-time: no Java call can switch root checks off
 
 long now_ms() {
     timespec ts{};
@@ -297,15 +306,53 @@ long now_ms() {
     return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
+// Frida's Java bridge (and similar) turns a hooked Java method into a native one: ART sets the
+// NATIVE access flag on it. None of our security classes declares a native method, so any method
+// reporting NATIVE there has been hooked. Classes: kept-name ones from JNI_OnLoad, obfuscated ones from N.b().
+constexpr int kMaxWatched = 16;
+jobject g_watched[kMaxWatched];
+int g_nwatched = 0;
+pthread_mutex_t g_watch_lock = PTHREAD_MUTEX_INITIALIZER;
+jmethodID g_getMethods = nullptr;  // Class.getDeclaredMethods()
+jmethodID g_getMods = nullptr;     // Method.getModifiers()
+
+void watch_class(JNIEnv *env, jobject cls) {
+    if (!cls) return;
+    pthread_mutex_lock(&g_watch_lock);
+    bool dup = false;
+    for (int i = 0; i < g_nwatched; i++) dup = dup || env->IsSameObject(g_watched[i], cls);
+    if (!dup && g_nwatched < kMaxWatched) g_watched[g_nwatched++] = env->NewGlobalRef(cls);
+    pthread_mutex_unlock(&g_watch_lock);
+}
+
+bool java_hooked(JNIEnv *env) {
+    if (!env || !g_getMethods || !g_getMods) return false;
+    pthread_mutex_lock(&g_watch_lock);
+    int n = g_nwatched;
+    pthread_mutex_unlock(&g_watch_lock);
+    bool hit = false;
+    for (int i = 0; i < n && !hit; i++) {
+        auto arr = static_cast<jobjectArray>(env->CallObjectMethod(g_watched[i], g_getMethods));
+        if (jni_failed(env) || !arr) continue;
+        jsize len = env->GetArrayLength(arr);
+        for (jsize k = 0; k < len && !hit; k++) {
+            jobject m = env->GetObjectArrayElement(arr, k);
+            jint mods = env->CallIntMethod(m, g_getMods);
+            if (!jni_failed(env) && (mods & 0x0100)) hit = true;  // ACC_NATIVE
+            env->DeleteLocalRef(m);
+        }
+        env->DeleteLocalRef(arr);
+    }
+    return hit;
+}
+
 void *watchdog(void *) {
     JNIEnv *env = nullptr;
+    g_vm->AttachCurrentThreadAsDaemon(&env, nullptr);  // needed for the Java-hook scan and the wipe
     for (;;) {
         timespec ts{1, 0};  // 1 s, same cadence as iOS
         rsys(__NR_nanosleep, reinterpret_cast<long>(&ts), 0);
-        if (instr()) {
-            if (!env) g_vm->AttachCurrentThread(&env, nullptr);
-            trip(env, g_ctx);
-        }
+        if (instr() || java_hooked(env)) trip(env, __atomic_load_n(&g_ctx, __ATOMIC_ACQUIRE));  // null ctx: kill, no wipe
         if (g_full && root_signals()) rsys(__NR_exit_group, 0);  // root found later: silent kill, as before
     }
     return nullptr;
@@ -313,24 +360,39 @@ void *watchdog(void *) {
 
 jint JNICALL n_scan(JNIEnv *, jclass) { return scan(); }
 
-// Kotlin serializes startup. Publish only after successful thread creation.
 bool started = false;
 
-jboolean JNICALL n_start(JNIEnv *env, jclass, jobject ctx, jboolean full) {
-    if (full && root_signals()) return JNI_FALSE;
-    if (__atomic_load_n(&started, __ATOMIC_ACQUIRE)) return g_full == (full == JNI_TRUE);
-    g_ctx = env->NewGlobalRef(ctx);
-    if (!g_ctx) return JNI_FALSE;
-    g_full = full == JNI_TRUE;
-    pthread_t thread;
-    if (pthread_create(&thread, nullptr, watchdog, nullptr) != 0) {
-        env->DeleteGlobalRef(g_ctx);
-        g_ctx = nullptr;
-        return JNI_FALSE;
+// Idempotent. In release builds JNI_OnLoad calls this, so the watchdog runs before any Java
+// security code and hooking N.b() no longer keeps it from starting (VAPT retest F-1 root cause c).
+bool start_watchdog() {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    if (!started) {
+        pthread_t thread;
+        if (pthread_create(&thread, nullptr, watchdog, nullptr) == 0) {
+            pthread_detach(thread);
+            __atomic_store_n(&started, true, __ATOMIC_RELEASE);
+        }
     }
-    pthread_detach(thread);
-    __atomic_store_n(&started, true, __ATOMIC_RELEASE);
-    return JNI_TRUE;
+    pthread_mutex_unlock(&lock);
+    return __atomic_load_n(&started, __ATOMIC_ACQUIRE);
+}
+
+// Java side only hands over the context for the wipe; it cannot stop or weaken the watchdog.
+jboolean JNICALL n_start(JNIEnv *env, jclass, jobject ctx, jboolean full, jobjectArray classes) {
+    if (full && root_signals()) return JNI_FALSE;
+    for (jsize i = 0, n = classes ? env->GetArrayLength(classes) : 0; i < n; i++) {
+        jobject c = env->GetObjectArrayElement(classes, i);
+        watch_class(env, c);
+        env->DeleteLocalRef(c);
+    }
+    if (!__atomic_load_n(&g_ctx, __ATOMIC_ACQUIRE)) {
+        jobject ref = env->NewGlobalRef(ctx);
+        jobject expected = nullptr;
+        if (ref && !__atomic_compare_exchange_n(&g_ctx, &expected, ref, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            env->DeleteGlobalRef(ref);
+    }
+    return start_watchdog() && g_full == (full == JNI_TRUE);
 }
 
 // Do not reuse a prior root verdict for protected requests.
@@ -346,7 +408,7 @@ void JNICALL n_guard(JNIEnv *env, jclass, jobject ctx) {
     long t = now_ms();
     if (t - __atomic_load_n(&last, __ATOMIC_RELAXED) < 1000) return;
     __atomic_store_n(&last, t, __ATOMIC_RELAXED);
-    if (instr()) trip(env, ctx);
+    if (instr() || java_hooked(env)) trip(env, ctx);
 }
 
 }  // namespace
@@ -362,7 +424,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
     DEC(m4, "d");
     DEC(s4, "(Z)Z");
     DEC(s1, "()I");
-    DEC(s2, "(Landroid/content/Context;Z)Z");
+    DEC(s2, "(Landroid/content/Context;Z[Ljava/lang/Class;)Z");
     DEC(s3, "(Landroid/content/Context;)V");
     jclass c = env->FindClass(cls);
     if (!c) return JNI_ERR;
@@ -371,5 +433,29 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
                             {m3, s3, reinterpret_cast<void *>(n_guard)},
                             {m4, s4, reinterpret_cast<void *>(n_allowed)}};
     if (env->RegisterNatives(c, ms, 4) != 0) return JNI_ERR;
+    {
+        DEC(clsC, "java/lang/Class");
+        DEC(gdm, "getDeclaredMethods");
+        DEC(gdmS, "()[Ljava/lang/reflect/Method;");
+        DEC(clsM, "java/lang/reflect/Method");
+        DEC(gm, "getModifiers");
+        DEC(gmS, "()I");
+        g_getMethods = env->GetMethodID(env->FindClass(clsC), gdm, gdmS);
+        g_getMods = env->GetMethodID(env->FindClass(clsM), gm, gmS);
+        jni_failed(env);
+        // Names kept by Android/ProGuard (activity, utils package); obfuscated ones arrive through N.b().
+        DEC(w1, "com/ekincare/PwaWebViewActivity");
+        DEC(w2, "com/ekincare/utils/ReusableWebViewClient");
+        DEC(w3, "com/ekincare/utils/TrustedPwa");
+        for (const char *name : {static_cast<const char *>(w1), static_cast<const char *>(w2), static_cast<const char *>(w3)}) {
+            jclass k = env->FindClass(name);
+            if (!jni_failed(env) && k) watch_class(env, k);
+        }
+    }
+#if KC_ENFORCE
+    // Check at library load, before any Activity or Java check: Frida already inside = die now.
+    if (instr()) rsys(__NR_exit_group, 0);
+    start_watchdog();
+#endif
     return JNI_VERSION_1_6;
 }

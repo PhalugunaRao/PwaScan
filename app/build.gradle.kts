@@ -39,7 +39,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-
+            // libkc.so starts its Frida/root watchdog itself at load (release only; debug keeps debuggers working).
+            externalNativeBuild { cmake { cppFlags += "-DKC_ENFORCE=1" } }
         }
         // Only explicit VAPT builds may disable controls. Release ignores both properties.
         // ./gradlew assembleVapt -PsslOff and/or -ProotOff
@@ -53,8 +54,10 @@ android {
                     buildConfigField("boolean", "SSL_PINNING", "false")
                     manifestPlaceholders["networkSecurityConfig"] = "@xml/network_security_config_vapt"
                 }
+                externalNativeBuild { cmake { cppFlags += "-DKC_ENFORCE=1" } }
                 if (project.hasProperty("rootOff")) {
                     buildConfigField("boolean", "ROOT_CHECK", "false")
+                    externalNativeBuild { cmake { cppFlags += "-DKC_ROOT=0" } } // keep in step with ROOT_CHECK
                 }
             }
         }

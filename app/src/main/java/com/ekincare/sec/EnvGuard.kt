@@ -30,7 +30,12 @@ internal object EnvGuard {
             hookFrameworkLoaded() ||
             fridaPresent() ||
             Debug.isDebuggerConnected() ||
-            nativeCompromised()
+            nativeCompromised() ||
+            (!BuildConfig.DEBUG && bootUnlocked)
+
+    // Hardware attestation of the boot state: Magisk DenyList / Shamiko hide su and mounts, not this.
+    // Computed once per process (key generation in the TEE takes ~100-500 ms).
+    private val bootUnlocked: Boolean by lazy { BootState.unlocked() }
 
     // Skipped in debug so emulators / debug builds keep working for developers.
     private fun nativeCompromised(): Boolean {
@@ -63,7 +68,9 @@ internal object EnvGuard {
     @Synchronized
     fun ensureWatchdog(ctx: Context): Boolean =
         BuildConfig.DEBUG || (nativeLoaded && runCatching {
-            N.b(ctx.applicationContext, BuildConfig.ROOT_CHECK)
+            // Obfuscated security classes: the native watchdog kills the app if any of their methods gets hooked.
+            N.b(ctx.applicationContext, BuildConfig.ROOT_CHECK,
+                arrayOf(EnvGuard::class.java, PinGuard::class.java, BootState::class.java))
         }.getOrDefault(false))
 
     fun allowProtectedAccess(ctx: Context): Boolean {

@@ -277,9 +277,9 @@ class PwaWebViewActivity : AppCompatActivity() ,
             whiteStatus(this)
             this.window.statusBarColor = ContextCompat.getColor(this, R.color.white)
             // Block repackaged / re-signed APKs. Skipped in debug (debug keystore has a different cert).
+            // End the process, not just the screen, so nothing stays alive to attach to (VAPT F-1 root cause b).
             if (!BuildConfig.DEBUG && !SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASHES)) {
-                finishAffinity()
-                return
+                EnvGuard.closeProcess()
             }
             EnvGuard.guard(this, deep = true) // Frida/hooks: every release build, wipes + kills on hit
             if (EnvGuard.isCompromised(this)) endUnsafeSession()

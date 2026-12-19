@@ -432,7 +432,15 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
                             {m2, s2, reinterpret_cast<void *>(n_start)},
                             {m3, s3, reinterpret_cast<void *>(n_guard)},
                             {m4, s4, reinterpret_cast<void *>(n_allowed)}};
-    if (env->RegisterNatives(c, ms, 4) != 0) return JNI_ERR;
+    // One at a time: if R8 ever strips an unused native from N, only that method is missing.
+    // Registering all at once would fail the whole library, and EnvGuard treats a library that
+    // fails to load as tampering (wipe + kill) - that killed the VAPT build on a clean phone.
+    int registered = 0;
+    for (auto &m : ms) {
+        if (env->RegisterNatives(c, &m, 1) == 0) registered++;
+        else jni_failed(env);
+    }
+    if (registered == 0) return JNI_ERR;
     {
         DEC(clsC, "java/lang/Class");
         DEC(gdm, "getDeclaredMethods");

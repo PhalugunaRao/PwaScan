@@ -68,3 +68,7 @@
 -printmapping mapping.txt
 #-printmapping build/outputs/mapping/release/mapping.txt
 
+
+# JNI bridge to libkc.so: names are bound by RegisterNatives in JNI_OnLoad. Keep every native
+# method even when unused in a build variant (ROOT_CHECK=false made R8 strip N.a()).
+-keep class com.ekincare.sec.N { native <methods>; }

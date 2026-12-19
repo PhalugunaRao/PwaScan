@@ -15,7 +15,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.util.Base64;
 import android.util.Log;
-import android.webkit.JavascriptInterface;
+import org.json.JSONObject;
 import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 
@@ -30,7 +30,7 @@ import java.util.Date;
 
 public class JavaScriptInterfaceee {
     private CallbackListener callbackListener;
-    private static String fileMimeType;
+    private static volatile String fileMimeType;
     private Context context;
 
     public JavaScriptInterfaceee(Context context, CallbackListener callbackListener) {
@@ -42,12 +42,10 @@ public class JavaScriptInterfaceee {
         void onNativewMethod(String data);
     }
 
-    @JavascriptInterface
     public void postMessage(String data) {
         callbackListener.onNativewMethod(data);
     }
 
-    @JavascriptInterface
     public void getBase64FromBlobData(String base64Data) throws IOException {
         convertBase64StringToFileAndStoreIt(base64Data);
     }
@@ -56,8 +54,8 @@ public class JavaScriptInterfaceee {
         if (blobUrl.startsWith("blob")) {
             fileMimeType = mimeType;
             return "javascript: var xhr = new XMLHttpRequest();" +
-                    "xhr.open('GET', '" + blobUrl + "', true);" +
-                    "xhr.setRequestHeader('Content-type','" + mimeType + ";charset=UTF-8');" +
+                    "xhr.open('GET', " + JSONObject.quote(blobUrl) + ", true);" +
+                    "xhr.setRequestHeader('Content-type'," + JSONObject.quote(mimeType + ";charset=UTF-8") + ");" +
                     "xhr.responseType = 'blob';" +
                     "xhr.onload = function(e) {" +
                     "    if (this.status == 200) {" +
@@ -66,7 +64,7 @@ public class JavaScriptInterfaceee {
                     "        reader.readAsDataURL(blobFile);" +
                     "        reader.onloadend = function() {" +
                     "            base64data = reader.result;" +
-                    "            ekincareAndroidInterface.getBase64FromBlobData(base64data);" +
+                    "            ekincareBlobDownload.postMessage(base64data);" +
                     "        }" +
                     "    }" +
                     "};" +
@@ -79,21 +77,17 @@ public class JavaScriptInterfaceee {
         final int notificationId = 1;
         String currentDateTime = DateFormat.getDateTimeInstance().format(new Date());
         String newTime = currentDateTime.replaceFirst(", ", "_").replaceAll(" ", "_").replaceAll(":", "-");
-        Log.d("fileMimeType ====> ", fileMimeType);
+        final String fileMimeType = JavaScriptInterfaceee.fileMimeType;
+        if (fileMimeType == null || !base64PDf.startsWith("data:" + fileMimeType + ";base64,")) {
+            throw new IOException("Unexpected download type");
+        }
         MimeTypeMap mimeTypeMap = MimeTypeMap.getSingleton();
         String extension = mimeTypeMap.getExtensionFromMimeType(fileMimeType);
         final File dwldsPath = new File(Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS) + "/" + newTime + "_." + extension);
-        String regex = "^data:" + fileMimeType + ";base64,";
-        byte[] pdfAsBytes = Base64.decode(base64PDf.replaceFirst(regex, ""), 0);
-        try {
-            FileOutputStream os = new FileOutputStream(dwldsPath);
+        byte[] pdfAsBytes = Base64.decode(base64PDf.substring(base64PDf.indexOf(',') + 1), Base64.DEFAULT);
+        try (FileOutputStream os = new FileOutputStream(dwldsPath)) {
             os.write(pdfAsBytes);
-            os.flush();
-            os.close();
-        } catch (Exception e) {
-            Toast.makeText(context, "FAILED TO DOWNLOAD THE FILE!", Toast.LENGTH_SHORT).show();
-            e.printStackTrace();
         }
         if (dwldsPath.exists()) {
             Intent intent = new Intent();
@@ -125,9 +119,10 @@ public class JavaScriptInterfaceee {
                 notificationManager.notify(notificationId, notification);
             }
         }
-        Toast.makeText(context, "FILE DOWNLOADED!", Toast.LENGTH_SHORT).show();
-
-        openDownloadedFile(context, dwldsPath, fileMimeType);
+        context.getMainExecutor().execute(() -> {
+            Toast.makeText(context, "FILE DOWNLOADED!", Toast.LENGTH_SHORT).show();
+            openDownloadedFile(context, dwldsPath, fileMimeType);
+        });
     }
 }
 

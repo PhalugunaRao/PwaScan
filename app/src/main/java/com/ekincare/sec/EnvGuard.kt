@@ -1,11 +1,14 @@
 package com.ekincare.sec
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Debug
+import android.os.Process
 import com.ekincare.BuildConfig
 import com.scottyab.rootbeer.RootBeer
 import java.io.File
+import kotlin.system.exitProcess
 
 // Deliberately outside com.ekincare.ui/utils so R8 obfuscates it (those packages are -keep'd).
 // ponytail: client-side checks only raise the bar; Frida can still hook these. Real fix = Play Integrity verdict verified on backend.
@@ -19,7 +22,7 @@ internal object EnvGuard {
         BuildConfig.ROOT_CHECK && rootChecks(ctx) // ROOT_CHECK false only in -ProotOff VAPT builds
 
     private fun rootChecks(ctx: Context): Boolean =
-        runCatching { RootBeer(ctx).isRooted }.getOrDefault(false) ||
+        runCatching { RootBeer(ctx).isRooted }.getOrDefault(!BuildConfig.DEBUG) ||
             suPresent() ||
             Build.TAGS?.contains("test-keys") == true ||
             rootAppInstalled(ctx) ||
@@ -36,9 +39,48 @@ internal object EnvGuard {
         return runCatching { N.a() != 0 }.getOrDefault(true)
     }
 
-    /** Native watchdog: re-checks every 5 s, silently kills the process if Frida/root appears later. */
-    fun startWatchdog() {
-        if (BuildConfig.ROOT_CHECK && !BuildConfig.DEBUG && nativeLoaded) runCatching { N.b() }
+    /**
+     * Frida / hook / debugger check. Runs in every release build, ROOT_CHECK on or off (as on iOS):
+     * pinning is meaningless once instrumentation is inside the process.
+     * No return value: on detection it wipes app data and kills the process right here.
+     * deep = also run the Kotlin /proc scans (launch, resume); per-request callers use the cheap native scan only.
+     */
+    fun guard(ctx: Context, deep: Boolean = false) {
+        if (BuildConfig.DEBUG) return // debug builds: debugger / emulator must keep working
+        if (!nativeLoaded) trip(ctx) // libkc.so stripped from a release APK = tampered
+        N.c(ctx.applicationContext) // wipes + kills inside native on detection
+        if (deep && (hookFrameworkLoaded() || fridaPresent() || Debug.isDebuggerConnected())) trip(ctx)
+    }
+
+    // Same response as iOS: drop the session (prefs, cookies, WebView storage, DBs, cache), then die.
+    private fun trip(ctx: Context) {
+        runCatching { (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).clearApplicationUserData() }
+        Process.killProcess(Process.myPid())
+        exitProcess(0)
+    }
+
+    /** Native watchdog, every 1 s: Frida/hooks always (wipe + kill); root too in ROOT_CHECK builds (silent kill). */
+    @Synchronized
+    fun ensureWatchdog(ctx: Context): Boolean =
+        BuildConfig.DEBUG || (nativeLoaded && runCatching {
+            N.b(ctx.applicationContext, BuildConfig.ROOT_CHECK)
+        }.getOrDefault(false))
+
+    fun allowProtectedAccess(ctx: Context): Boolean {
+        if (BuildConfig.DEBUG) return true
+        val allowed = nativeLoaded && runCatching {
+            guard(ctx)
+            N.d(BuildConfig.ROOT_CHECK)
+        }.getOrDefault(false)
+        if (!allowed) closeProcess()
+        return true
+    }
+
+    // Callable from WebView, service worker and OkHttp threads. Do not erase user data
+    // on a certificate failure: an expired server certificate can cause the same signal.
+    fun closeProcess(): Nothing {
+        Process.killProcess(Process.myPid())
+        exitProcess(1)
     }
 
     private fun suPresent(): Boolean {

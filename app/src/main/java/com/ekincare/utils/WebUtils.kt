@@ -25,14 +25,11 @@ fun getLocalStorageDeviceId(
 ): String {
     // Use the context to dynamically generate the localStorageCode
     val storedValue = getDeviceId(context)
-    val localStorageCode = StringBuilder()
+    val localStorageCode = StringBuilder("if (window.location.origin === '${TrustedPwa.origin}') {\n")
     localStorageCode.append("window.localStorage.setItem('X-DEVICE-ID', '$storedValue');\n")
     localStorageCode.append("window.localStorage.setItem('APP-VERSION', '${context.getAppVersionName()}');\n")
     localStorageCode.append("window.localStorage.setItem('MFAEnabled', '$prefBiometricFlag');\n")
-    localStorageCode.append("var data = window.localStorage.getItem('X-DEVICE-ID');\n")
-    localStorageCode.append("var data = window.localStorage.getItem('APP-VERSION');\n")
-    localStorageCode.append("var data = window.localStorage.getItem('MFAEnabled');\n")
-    localStorageCode.append("console.log(data);\n")
+    localStorageCode.append("}")
 
     return localStorageCode.toString()
 }

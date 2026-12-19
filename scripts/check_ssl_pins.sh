@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Verifies the SSL pins shipped in the app still match the live servers, and that the
-# pin-set expiration is not close. Run before every release / in CI (fails with exit 1).
-# Pins live in: app/src/main/res/xml/network_security_config.xml and com.ekincare.sec.PinGuard.PINS
+# Verifies the SSL pins shipped in the app still match the live servers, on a per-host basis.
+# Run before every release / in CI (fails with exit 1).
+# Pins live in: app/src/main/res/xml/network_security_config.xml and com.ekincare.sec.PinGuard.hostPins
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NSC=app/src/main/res/xml/network_security_config.xml
-HOSTS=(app.ekincare.com app-test.ekincare.com staging.ekincare.com)
-WARN_DAYS=90
+HOSTS=$(sed -n 's/.*<domain includeSubdomains="[^"]*">\([^<]*\)<.*/\1/p' "$NSC")
+[[ -n "$HOSTS" ]] || exit 1
+if grep -q '<pin-set expiration=' "$NSC"; then echo "FAIL: expiring pins"; exit 1; fi
 
-PINS=$(grep -o '<pin digest="SHA-256">[^<]*' "$NSC" | sed 's/.*>//')
 fail=0
-
-for h in "${HOSTS[@]}"; do
-  chain=$(echo | openssl s_client -connect "$h:443" -servername "$h" -showcerts 2>/dev/null \
-    | awk '/BEGIN CERT/{c=""} {c=c $0 "\n"} /END CERT/{printf "%s\x1e", c}')
+for h in $HOSTS; do
+  PINS=$(awk -v name=">$h<" 'index($0,name){found=1} /<\/domain-config>/{found=0} found && /<pin digest=/{print}' "$NSC" | sed 's/.*">//;s/<.*//')
+  # Native clients accept only the leaf and intermediate for hosts with dedicated keys.
+  if [[ "$h" != "static.ekincare.com" ]]; then
+    PINS=$(head -2 <<<"$PINS")
+  fi
+  if ! chain=$(echo | openssl s_client -connect "$h:443" -servername "$h" -showcerts 2>/dev/null \
+    | awk '/BEGIN CERT/{c=""} {c=c $0 "\n"} /END CERT/{printf "%s%c", c, 30}'); then
+    echo "FAIL $h  could not retrieve certificate chain"; fail=1; continue
+  fi
   matched=""
   while IFS= read -r -d $'\x1e' cert; do
     spki=$(printf "%b" "$cert" | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der \
@@ -23,9 +29,5 @@ for h in "${HOSTS[@]}"; do
   done <<<"$chain"
   if [[ -n $matched ]]; then echo "OK   $h  (matches $matched)"; else echo "FAIL $h  no pinned key in served chain"; fail=1; fi
 done
-
-exp=$(grep -o 'expiration="[^"]*"' "$NSC" | head -1 | cut -d'"' -f2)
-days=$(( ( $(date -j -f %Y-%m-%d "$exp" +%s 2>/dev/null || date -d "$exp" +%s) - $(date +%s) ) / 86400 ))
-if (( days < WARN_DAYS )); then echo "FAIL pin-set expiration $exp is in $days days - bump it"; fail=1; else echo "OK   pin-set expires $exp ($days days)"; fi
 
 exit $fail

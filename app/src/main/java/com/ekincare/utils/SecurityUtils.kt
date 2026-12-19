@@ -2,7 +2,6 @@ package com.ekincare.utils
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.util.Log
 import java.security.MessageDigest
 
 object SecurityUtils {
@@ -19,21 +18,14 @@ object SecurityUtils {
             val packageInfo =
                 packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
 
-            packageInfo.signingInfo?.apkContentsSigners?.forEach { signature ->
-                val md = MessageDigest.getInstance("SHA-256")
-                md.update(signature.toByteArray())
-                val digest = md.digest()
-                //val currentSignature = digest.joinToString("") { "%02x".format(it) }
-                val currentSignature = digest.joinToString(":") { "%02X".format(it) }
-
-                Log.d("SecurityCheck", "Current signature: $currentSignature")
-                if (expectedSignatures.any { it.equals(currentSignature, ignoreCase = true) }) {
-                    return true
-                }
+            val signers = packageInfo.signingInfo?.apkContentsSigners ?: return false
+            return signers.isNotEmpty() && signers.all { signer ->
+                val digest = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
+                val fingerprint = digest.joinToString(":") { "%02X".format(it) }
+                expectedSignatures.any { it.equals(fingerprint, ignoreCase = true) }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
+            return false
         }
-        return false
     }
 }

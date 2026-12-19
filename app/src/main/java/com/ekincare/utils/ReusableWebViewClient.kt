@@ -1,10 +1,9 @@
 package com.ekincare.utils
 
 import android.content.Context
-import android.content.res.AssetManager
 import android.graphics.Bitmap
-import android.net.Uri
 import android.net.http.SslError
+import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -13,140 +12,107 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import com.ekincare.BuildConfig
 import com.ekincare.PwaWebViewActivity
-import okhttp3.Cache
-import okhttp3.CertificatePinner
+import com.ekincare.sec.EnvGuard
 import com.ekincare.sec.PinGuard
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.regex.Pattern
-
-
-import androidx.core.net.toUri
-
 
 class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
-    private val okHttpClient: OkHttpClient
-
-    init {
-        val pins = PinGuard.PINS.map { "sha256/$it" }.toTypedArray()
-        val certificatePinner = CertificatePinner.Builder()
-            .add("ekincare.com", *pins)
-            .add("*.ekincare.com", *pins)
-            .build()
-
-        val cacheSize = 10L * 1024 * 1024
-        val cacheDirectory = File(context.cacheDir, "webview_cache")
-        val cache = Cache(cacheDirectory, cacheSize)
-
-        okHttpClient = OkHttpClient.Builder()
-            .cache(cache)
-            .apply { if (BuildConfig.SSL_PINNING) certificatePinner(certificatePinner) } // off only in -PsslOff VAPT builds
-            .build()
-    }
-
-//    override fun shouldInterceptRequest(
-//        view: WebView?,
-//        request: WebResourceRequest?,
-//    ): WebResourceResponse? {
-//        val url = request?.url.toString()
-//        if (isImageResource(request) || isJsResource(request) || isCssResource(request) || isSvgResource(request)) {
-//            // Check if the resource is available in the cache directory
-//            val cachedResponse = loadFromCacheOrResource(url)
-//            // val cachedResponse = loadFromCache(url)
-//            if (cachedResponse != null) {
-//                return cachedResponse
-//            } else {
-//                // Cache the resource if it's not already cached
-//                if (url.contains(initialLoadUrl())) {
-//                    cacheResource(url)
-//                }
-//            }
-//        }
-//        return super.shouldInterceptRequest(view, request)
-//    }
+    private val okHttpClient = PinGuard.clientBuilder()
+        .addNetworkInterceptor { chain ->
+            if (!EnvGuard.allowProtectedAccess(context)) throw IOException("Device security check failed")
+            chain.proceed(chain.request())
+        }
+        .build()
 
     override fun shouldInterceptRequest(
         view: WebView?,
         request: WebResourceRequest?,
     ): WebResourceResponse? {
+        request ?: return null
+        val url = request.url.toString()
+        val host = request.url.host
+        val ours = PinGuard.isPinnedHost(host)
 
-        val url = request?.url.toString()
-
-        // SSL pinning for WebView traffic: WebView ignores our pins, so verify the host's
-        // certificate ourselves before letting any request to it through (runs on WebView IO thread).
-        val host = request?.url?.host
-        if (BuildConfig.SSL_PINNING && PinGuard.isPinnedHost(host) && !PinGuard.isTrusted(host!!)) {
-            return blockedResponse()
+        // Frida/hook check on every request to our servers (as iOS does per pinned connection).
+        // Wipes app data and kills the process inside native on detection; throttled to once a second.
+        if (ours) {
+            if (!EnvGuard.allowProtectedAccess(context)) return blockedResponse()
+            if (BuildConfig.SSL_PINNING && !request.url.scheme.equals("https", true)) return blockedResponse()
         }
 
-        // Only intercept assets (JS, CSS, IMG, SVG, PWA resources)
-        if (isImageResource(request) || isJsResource(request) ||
-            isCssResource(request) || isSvgResource(request)) {
-
-            // 1️⃣ Try to load from cache
-            val cachedResponse = loadFromCacheOrResource(url)
-            if (cachedResponse != null) {
-                return cachedResponse
+        if (!ours || !BuildConfig.SSL_PINNING) return super.shouldInterceptRequest(view, request)
+        if (!PinGuard.validTarget(url, host!!)) return blockedResponse()
+        return when (request.method) {
+            "GET", "HEAD", "OPTIONS" -> fetchPinned(request)
+            // Chromium owns the body. Never reconstruct a form/upload as an empty request.
+            "POST", "PUT", "PATCH", "DELETE" -> {
+                if (PinGuard.isTrusted(host, request.url.port.takeUnless { it == -1 } ?: 443)) {
+                    super.shouldInterceptRequest(view, request)
+                } else blockedResponse()
             }
-
-            // 2️⃣ If not cached → Download using OkHttp + SSL Pinning
-            if (url.contains(initialLoadUrl())) {
-                val response = fetchWithOkHttpPinned(url)
-                if (response != null) {
-                    //saveToCache(url, response.data)   // Store downloaded file
-                    return response
-                }
-            }
+            else -> blockedResponse()
         }
-
-        return super.shouldInterceptRequest(view, request)
     }
 
+    internal fun download(url: String): okhttp3.Response {
+        val builder = Request.Builder().url(url)
+        val target = builder.build().url()
+        if (!target.isHttps || !PinGuard.validTarget(url, target.host()) ||
+            !EnvGuard.allowProtectedAccess(context)) throw IOException("Download denied")
+        CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
+        return okHttpClient.newCall(builder.build()).execute()
+    }
 
-
-
-    private fun fetchWithOkHttpPinned(url: String): WebResourceResponse? {
+    // A null result hands the request back to Chromium. Never return null for a pinned fetch.
+    private fun fetchPinned(request: WebResourceRequest): WebResourceResponse {
+        val url = request.url.toString()
+        val cookies = CookieManager.getInstance()
         return try {
-            val request = Request.Builder()
-                .url(url)
-                .build()
+            val builder = Request.Builder().url(url).method(request.method, null)
+            request.requestHeaders.forEach { (k, v) ->
+                // Let OkHttp negotiate gzip itself so it hands back plain bytes; drop Range so we never return a partial body.
+                if (k.lowercase() !in setOf("accept-encoding", "range", "host", "cookie", "content-length", "transfer-encoding")) builder.header(k, v)
+            }
+            if (request.method != "OPTIONS") {
+                cookies.getCookie(url)?.let { builder.header("Cookie", it) }
+            }
 
-            // 🔐 SSL Pinning happens here automatically
-            val response = okHttpClient.newCall(request).execute()
-
-            if (!response.isSuccessful) return null
-
-            val mime = getMimeType(url)
-            val inputStream = response.body()?.byteStream()
+            val response = okHttpClient.newCall(builder.build()).execute()
+            val code = response.code()
+            val body = response.body()
+            if (code in 300..399 || body == null) {
+                response.close()
+                return blockedResponse()
+            }
+            if (request.method != "OPTIONS") {
+                response.headers("Set-Cookie").forEach { cookies.setCookie(url, it) }
+            }
+            val type = body.contentType()
+            val headers = response.headers().toMultimap()
+                .filterKeys { !it.equals("Content-Encoding", true) && !it.equals("Content-Length", true) && !it.equals("Set-Cookie", true) }
+                .mapValues { it.value.joinToString(", ") }
 
             WebResourceResponse(
-                mime,
-                "UTF-8",
-                inputStream
+                type?.let { "${it.type()}/${it.subtype()}" } ?: getMimeType(url),
+                type?.charset()?.name() ?: "UTF-8",
+                code,
+                response.message().ifBlank { "OK" }, // HTTP/2 has no reason phrase; WebView rejects an empty one
+                headers,
+                body.byteStream(),
             )
-
-        } catch (e: Exception) {
-            null
+        } catch (_: Exception) {
+            blockedResponse()
         }
     }
-
-
 
     override fun shouldOverrideUrlLoading(
         view: WebView?,
         request: WebResourceRequest?
     ): Boolean {
         val url = request?.url.toString()
-        println("====url===$url")
+
 
         // Block if not HTTPS
         if (!url.startsWith("https://")) return true
@@ -164,278 +130,12 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
         return true
     }
 
-    private fun saveToCache(url: String, inputStream: InputStream) {
-        try {
-            val cacheDirectory = File(context.cacheDir, "webview_cache")
-            if (!cacheDirectory.exists()) {
-                cacheDirectory.mkdirs()
-            }
-
-            val file = File(cacheDirectory, getCacheFilename(url))
-            if (!file.exists()) {
-
-                val outputStream = FileOutputStream(file)
-
-                inputStream.copyTo(outputStream)
-
-                inputStream.close()
-                outputStream.close()
-
-                // If HTML → recursively download linked resources
-                if (isHtmlResource(url)) {
-                    val htmlContent = loadContentFromFile(file)
-                    val additionalUrls = extractAdditionalUrls(htmlContent)
-
-                    for (additionalUrl in additionalUrls) {
-                        cacheResource(additionalUrl)
-                    }
-                }
-            }
-
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-
-    private fun cacheResource(url: String) {
-        try {
-            val cacheDirectory = File(context.cacheDir, "webview_cache")
-            if (!cacheDirectory.exists()) {
-                cacheDirectory.mkdirs()
-            }
-
-            val file = File(cacheDirectory, getCacheFilename(url))
-            if (!file.exists()) {
-                val httpRequest = Request.Builder()
-                    .url(url)
-                    .build()
-
-                val httpResponse = okHttpClient.newCall(httpRequest).execute()
-                val responseBody = httpResponse.body()
-
-                if (responseBody != null) {
-                    val inputStream = responseBody.byteStream()
-                    val outputStream = FileOutputStream(file)
-
-                    inputStream.copyTo(outputStream)
-
-                    inputStream.close()
-                    outputStream.close()
-
-                    // Parse the downloaded resource to find additional resources
-                    if (isHtmlResource(url)) {
-                        val htmlContent = loadContentFromFile(file)
-                        val additionalUrls = extractAdditionalUrls(htmlContent)
-
-                        for (additionalUrl in additionalUrls) {
-                            cacheResource(additionalUrl)
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    private fun loadContentFromFile(file: File): String {
-        return file.readText()
-    }
-    private fun extractAdditionalUrls(htmlContent: String): List<String> {
-        val urls = mutableListOf<String>()
-        val pattern = Pattern.compile("src\\s*=\\s*['\"]([^'\"]+)['\"]")
-        val matcher = pattern.matcher(htmlContent)
-
-        while (matcher.find()) {
-            val url = matcher.group(1)
-            urls.add(url)
-        }
-
-        return urls
-    }
-
-    private fun isHtmlResource(request: String?): Boolean {
-        val url = request
-        val mimeType = url?.let { getMimeType(it) }
-        return mimeType?.startsWith("text/html") == true
-    }
-    private fun getCacheFilename(url: String): String {
-        val maxLength = 100 // Adjust the maximum length as needed
-        val truncatedFilename = url.replace("[^a-zA-Z0-9.-]".toRegex(), "_")
-
-        return if (truncatedFilename.length <= maxLength) {
-            truncatedFilename
-        } else {
-            truncatedFilename.substring(0, maxLength)
-        }
-    }
-
-    private fun loadFromCacheOrResource(url: String): WebResourceResponse? {
-        try {
-            val fileName = getResourceName(url)
-            val fileType = getFileType(fileName)
-            val assets = context.assets
-            if (fileType.isNotEmpty()) {
-                val inputStream = openAssetStream(assets, fileType, fileName)
-                if (inputStream != null) {
-                    val mimeType = getMimeType(url)
-                    val responseHeaders = mutableMapOf<String, String>()
-                    responseHeaders["Access-Control-Allow-Origin"] = initialLoadUrl()
-
-                    return WebResourceResponse(mimeType, "UTF-8", 200, "OK", responseHeaders, inputStream)
-                }
-            } else {
-                // File not found in the assets folder, continue with cache handling
-                val cacheDirectory = File(context.cacheDir, "webview_cache")
-                val cachedFilename = getCacheFilename(url)
-                val cachedFile = File(cacheDirectory, cachedFilename)
-                if (cachedFile.exists()) {
-                    val mimeType = getMimeType(url)
-                    val inputStream = FileInputStream(cachedFile)
-
-                    val responseHeaders = mutableMapOf<String, String>()
-                    responseHeaders["Access-Control-Allow-Origin"] = "*"
-
-                    return WebResourceResponse(mimeType, "UTF-8", 200, "OK", responseHeaders, inputStream)
-                } else {
-                    // Download the file and save it to the cache
-                    val fileData = downloadImage(url)
-
-                    if (fileData != null) {
-                        val mimeType = getMimeType(url)
-                        val outputStream = FileOutputStream(cachedFile)
-                        outputStream.write(fileData)
-                        outputStream.close()
-
-                        val inputStream = FileInputStream(cachedFile)
-
-                        val responseHeaders = mutableMapOf<String, String>()
-                        responseHeaders["Access-Control-Allow-Origin"] = "*"
-
-                        return WebResourceResponse(mimeType, "UTF-8", 200, "OK", responseHeaders, inputStream)
-                    }
-                }
-            }
-        } catch (e: IOException) {
-            e.printStackTrace()
-        }
-
-        return null
-    }
-
-    private fun downloadImage(url: String): ByteArray? {
-        try {
-            val updatedUrl = url.replace("http://", "https://")
-            val connection = URL(updatedUrl).openConnection() as HttpURLConnection
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            connection.connect()
-
-            if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                val inputStream = connection.inputStream
-                val outputStream = ByteArrayOutputStream()
-
-                val buffer = ByteArray(4096)
-                var bytesRead: Int
-
-                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                    outputStream.write(buffer, 0, bytesRead)
-                }
-
-                outputStream.close()
-                inputStream.close()
-
-                return outputStream.toByteArray()
-            }
-        } catch (e: IOException) {
-            e.printStackTrace()
-        }
-
-        return null
-    }
-
-    private fun openAssetStream(
-        assetManager: AssetManager,
-        fileType: String,
-        assetPath: String,
-    ): InputStream? {
-        val folder = when (fileType) {
-            "css" -> "css"
-            "js" -> "js"
-            "media" -> "media"
-            else -> ""
-        }
-
-        if (folder.isNotEmpty()) {
-            val filePath = "$folder/$assetPath"
-            return try {
-                assetManager.open(filePath)
-            } catch (e: IOException) {
-                null
-            }
-        }
-
-        return null
-    }
-
-    private fun getResourceName(url: String): String {
-        // Extract the file name from the URL
-        val fileName = url.substringAfterLast("/")
-
-        // Remove the file extension
-        return fileName
-        // fileName.substringBeforeLast(".")
-    }
-
-    private fun getAssetPath(url: String): String {
-        // Remove any query parameters or fragments from the URL
-        val cleanUrl = url.split("?")[0].split("#")[0]
-
-        // Remove the "file:///android_asset/" prefix from the URL
-        return cleanUrl.removePrefix("file:///android_asset/")
-    }
-
-    private fun getFileType(fileName: String): String {
-        val extension = fileName.substringAfterLast('.', "")
-        return when (extension) {
-            "css" -> "css"
-            "js" -> "js"
-            "png", "jpg", "jpeg", "gif", "svg", "webp" -> "media"
-            "woff2" -> "fonts"
-            else -> ""
-        }
-    }
-
-    private fun isSvgResource(request: WebResourceRequest?): Boolean {
-        val url = request?.url?.toString()
-        val mimeType = url?.let { getMimeType(it) }
-        return mimeType?.startsWith("image/svg+xml") == true
-    }
-    private fun isJsResource(request: WebResourceRequest?): Boolean {
-        val url = request?.url?.toString()
-        val mimeType = url?.let { getMimeType(it) }
-        return mimeType?.startsWith("text/javascript") == true
-    }
-
-    private fun isCssResource(request: WebResourceRequest?): Boolean {
-        val url = request?.url?.toString()
-        val mimeType = url?.let { getMimeType(it) }
-        return mimeType?.startsWith("text/css") == true
-    }
-
-    private fun isImageResource(request: WebResourceRequest?): Boolean {
-        val url = request?.url?.toString()
-        val mimeType = url?.let { getMimeType(it) }
-        return mimeType?.startsWith("image/") == true
-    }
-
     override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
         when {
             url.startsWith("tel:") -> handlePhoneNumber(url, view.context)
             url.startsWith("mailto:") -> handleEmail(url, view.context)
             url.startsWith("sms:") -> handleSms(url, view.context)
-            else -> loadUrl(view, url)
+            else -> return !PinGuard.validTarget(url, android.net.Uri.parse(url).host ?: return true)
         }
         return true
     }
@@ -458,40 +158,14 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        if (!TrustedPwa.accepts(url)) return
         view.evaluateJavascript(getLocalStorageDeviceId(view.context,PreferenceHelper(view.context).preF_BIOMETRIC_FLAG),null)
     }
 
     override fun onPageFinished(view: WebView, url: String) {
+        if (!TrustedPwa.accepts(url)) return
         view.evaluateJavascript(getLocalStorageDeviceId(view.context,PreferenceHelper(view.context).preF_BIOMETRIC_FLAG), null)
     }
-
-//    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-//        super.onReceivedSslError(view, handler, error)
-//        println("====onReceivedSslError===$error")
-//        handler?.cancel()
-//    }
-
-//    override fun onReceivedSslError(
-//        view: WebView?,
-//        handler: SslErrorHandler?,
-//        error: SslError?
-//    ) {
-//        val cert = error?.certificate?.x509Certificate
-//        val spkiHash = cert?.let { getPublicKeyPin(it) }
-//
-//         val validPins = setOf(
-//             "zt44dToWRhjdjrI6hRzna0CQGw54BQkY2oPpwMMdP9U=",
-//             "kTYR5SBk7bgJj4IIfSrj03izBWQ1PXurvi4t4H40Dis=",
-//             "bdvIcUNXcWS9IR3WfQiTPRju2an8HRyoQYpU41yj6q4="
-//        )
-//
-//
-//        if (spkiHash != null && validPins.contains(spkiHash)) {
-//            handler?.proceed() // certificate is trusted
-//        } else {
-//            handler?.cancel()  // reject connection (MITM or rotated cert)
-//        }
-//    }
 
     // Never proceed on an invalid certificate: a cert error is either an attack or a server misconfig.
     override fun onReceivedSslError(
@@ -500,6 +174,8 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
         error: SslError?
     ) {
         handler?.cancel()
+        val url = error?.url ?: return
+        PinGuard.rejectCertificate(okhttp3.HttpUrl.parse(url)?.host())
     }
 
     private fun blockedResponse() = WebResourceResponse(

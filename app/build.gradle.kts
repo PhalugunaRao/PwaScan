@@ -21,17 +21,9 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // VAPT test builds only. Default (no flags) = production: everything ON.
-        //   ./gradlew assembleRelease -PsslOff            -> ssl_off_with_root_check
-        //   ./gradlew assembleRelease -ProotOff           -> ssl_on_without_root_check
-        //   ./gradlew assembleRelease -PsslOff -ProotOff  -> ssl_off_without_root_check
-        // NEVER upload a build made with these flags to the Play Store.
-        val sslOff = project.hasProperty("sslOff")
-        val rootOff = project.hasProperty("rootOff")
-        buildConfigField("boolean", "SSL_PINNING", (!sslOff).toString())
-        buildConfigField("boolean", "ROOT_CHECK", (!rootOff).toString())
-        manifestPlaceholders["networkSecurityConfig"] =
-            if (sslOff) "@xml/network_security_config_vapt" else "@xml/network_security_config"
+        buildConfigField("boolean", "SSL_PINNING", "true")
+        buildConfigField("boolean", "ROOT_CHECK", "true")
+        manifestPlaceholders["networkSecurityConfig"] = "@xml/network_security_config"
     }
     buildFeatures {
         dataBinding = true
@@ -48,6 +40,23 @@ android {
                 "proguard-rules.pro"
             )
 
+        }
+        // Only explicit VAPT builds may disable controls. Release ignores both properties.
+        // ./gradlew assembleVapt -PsslOff and/or -ProotOff
+        if (project.hasProperty("sslOff") || project.hasProperty("rootOff")) {
+            val releaseConfig = getByName("release")
+            create("vapt") {
+                initWith(releaseConfig)
+                matchingFallbacks += "release"
+                versionNameSuffix = "-vapt"
+                if (project.hasProperty("sslOff")) {
+                    buildConfigField("boolean", "SSL_PINNING", "false")
+                    manifestPlaceholders["networkSecurityConfig"] = "@xml/network_security_config_vapt"
+                }
+                if (project.hasProperty("rootOff")) {
+                    buildConfigField("boolean", "ROOT_CHECK", "false")
+                }
+            }
         }
     }
     externalNativeBuild {
@@ -80,6 +89,7 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.webkit)
+    implementation(libs.okhttp)
     implementation(libs.picasso2.okhttp3.downloader)
     implementation (libs.intuit.sdp)
     implementation (libs.intuit.ssp)

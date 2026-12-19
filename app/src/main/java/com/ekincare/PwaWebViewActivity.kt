@@ -39,6 +39,7 @@ import com.ekincare.utils.PwaPermissionManager
 import com.ekincare.utils.ReusableChromeClient
 import com.ekincare.utils.ReusableDownloadListener
 import com.ekincare.utils.ReusableWebViewClient
+import com.ekincare.utils.TrustedPwa
 import com.ekincare.utils.SecurityUtils
 import com.ekincare.utils.WebViewMethodHandler
 import com.ekincare.utils.initialLoadUrl
@@ -49,6 +50,10 @@ import com.ekincare.utils.whiteStatus
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
 import com.ekincare.sec.EnvGuard
+import android.webkit.WebResourceResponse
+import android.webkit.WebResourceRequest
+import android.webkit.ServiceWorkerController
+import android.webkit.ServiceWorkerClient
 import com.ekincare.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -141,7 +146,11 @@ class PwaWebViewActivity : AppCompatActivity() ,
         override fun onResume() {
             super.onResume()
             // Re-check: Frida/hooks are often attached after launch.
-            if (handleRootCheck()) return
+            EnvGuard.guard(this, deep = true)
+            if (EnvGuard.isCompromised(this)) endUnsafeSession()
+            if (!EnvGuard.ensureWatchdog(this)) {
+                endUnsafeSession()
+            }
             MfaManager(this).authenticationPromptShown = false
         }
 
@@ -220,16 +229,32 @@ class PwaWebViewActivity : AppCompatActivity() ,
             }
         }
 
-    // Returns true if device is compromised (root / hook framework / Frida) and app was closed.
-    private fun handleRootCheck(): Boolean {
-        if (!EnvGuard.isCompromised(this)) return false
-        startActivity(
-            Intent(this, RootedDeviceWarningActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        )
-        finishAffinity()
-        return true
+    private fun endUnsafeSession(): Nothing {
+        // Cleanup must never prevent termination. The warning lives in a separate process.
+        try {
+            if (::webView.isInitialized) {
+                runCatching {
+                    webView.stopLoading()
+                    webView.clearHistory()
+                    webView.clearCache(true)
+                    (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+                    webView.destroy()
+                }
+            }
+            runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+            runCatching {
+                val cookies = CookieManager.getInstance()
+                cookies.removeAllCookies(null)
+                cookies.flush()
+            }
+            startActivity(Intent(this, RootedDeviceWarningActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        } finally {
+            android.os.Process.killProcess(android.os.Process.myPid())
+            kotlin.system.exitProcess(0)
+        }
     }
+
     fun mfa() {
         val mfaManager = MfaManager(this)
         mfaManager.performMfa()
@@ -251,15 +276,18 @@ class PwaWebViewActivity : AppCompatActivity() ,
             super.onCreate(null)
             whiteStatus(this)
             this.window.statusBarColor = ContextCompat.getColor(this, R.color.white)
-            binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
             // Block repackaged / re-signed APKs. Skipped in debug (debug keystore has a different cert).
             if (!BuildConfig.DEBUG && !SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASHES)) {
                 finishAffinity()
                 return
             }
-            if (handleRootCheck()) return
-            EnvGuard.startWatchdog()
+            EnvGuard.guard(this, deep = true) // Frida/hooks: every release build, wipes + kills on hit
+            if (EnvGuard.isCompromised(this)) endUnsafeSession()
+            if (!EnvGuard.ensureWatchdog(this)) {
+                endUnsafeSession()
+            }
 
+            binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
             mfa()
             webView = binding.webviewPwa
             webViewMethodHandler = WebViewMethodHandler()
@@ -278,16 +306,15 @@ class PwaWebViewActivity : AppCompatActivity() ,
                     "(KHTML, like Gecko) Chrome/41.0.2228.0 Safari/537.36"
             binding.webviewPwa.isLongClickable = true
             binding.webviewPwa.setOnLongClickListener { true }
-            binding.webviewPwa.settings.javaScriptCanOpenWindowsAutomatically = true
+            binding.webviewPwa.settings.javaScriptCanOpenWindowsAutomatically = false
             binding.webviewPwa.settings.setSupportMultipleWindows(false)
             CookieManager.getInstance().setAcceptThirdPartyCookies(binding.webviewPwa, false)
-            binding.webviewPwa.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             binding.webviewPwa.settings.apply {
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 javaScriptEnabled = true
                 allowFileAccess = false
-                mixedContentMode = 0
+                safeBrowsingEnabled = true
                 binding.webviewPwa.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 loadsImagesAutomatically = true
                 builtInZoomControls = true
@@ -312,19 +339,27 @@ class PwaWebViewActivity : AppCompatActivity() ,
                 clearFormData()
                 // clearCache(true)
                 clearSslPreferences()
-                addJavascriptInterface(
-                    JavaScriptInterfaceee(applicationContext, this@PwaWebViewActivity),
-                    PwaKeys.JS_INTERFACE,
-                )
-                webViewClient =
-                    ReusableWebViewClient(this@PwaWebViewActivity)
-                if (appLinkData.toString() == "null" && deeplinkUrl.isNullOrEmpty()) {
-                    loadUrl(initialLoadUrl())
+                val bridge = JavaScriptInterfaceee(applicationContext, this@PwaWebViewActivity)
+                if (!TrustedPwa.install(this, bridge)) {
+                    android.widget.Toast.makeText(this@PwaWebViewActivity,
+                        "Update Android System WebView or Chrome to continue.", android.widget.Toast.LENGTH_LONG).show()
+                    finish()
+                    return
                 }
+                val pinnedClient = ReusableWebViewClient(this@PwaWebViewActivity)
+                webViewClient = pinnedClient
+                // The PWA's service worker fetches skip WebViewClient; send them through the same pinned path.
+                ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                        pinnedClient.shouldInterceptRequest(null, request)
+                })
+                val target = deeplinkUrl ?: appLinkData?.toString()
+                loadUrl(target?.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
                 setDownloadListener(
                     ReusableDownloadListener(
                         this@PwaWebViewActivity,
                         binding.webviewPwa,
+                        pinnedClient,
                     ),
                 )
                 webChromeClient = webChromeClient2
@@ -365,7 +400,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
 
         private suspend fun loadUrlData(url: String) {
             withContext(Dispatchers.Main) {
-                binding.webviewPwa.loadUrl(url)
+                binding.webviewPwa.loadUrl(url.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
             }
         }
 

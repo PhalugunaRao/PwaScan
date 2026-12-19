@@ -8,7 +8,13 @@ class JavaScriptEvaluator {
             val mainHandler = Handler(webView.context.mainLooper)
             mainHandler.post {
                 try {
-                    webView.evaluateJavascript(javascriptCode) { value ->
+                    if (!TrustedPwa.accepts(webView.url)) {
+                        callback?.invoke(null)
+                        return@post
+                    }
+                    // Check the executing document too, in case navigation raced the callback.
+                    val guarded = "if (window.location.origin === '${TrustedPwa.origin}') {\n$javascriptCode\n}"
+                    webView.evaluateJavascript(guarded) { value ->
                         // Handle the result returned by JavaScript
                         callback?.invoke(value)
                     }

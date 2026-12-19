@@ -1,9 +1,8 @@
 package com.ekincare.utils
 
-import android.app.DownloadManager
+import android.provider.MediaStore
+import java.io.IOException
 import android.content.*
-import android.net.Uri
-import android.os.Environment
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
 import android.webkit.WebView
@@ -11,60 +10,62 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
 
-class ReusableDownloadListener(private val context: Context, private val webView: WebView) :
-    DownloadListener {
+class ReusableDownloadListener(
+    private val context: Context,
+    private val webView: WebView,
+    private val client: ReusableWebViewClient
+) : DownloadListener {
+    private companion object { val worker = java.util.concurrent.Executors.newSingleThreadExecutor() }
 
-    var filePath = ""
-    override fun onDownloadStart(
-        url: String,
-        userAgent: String,
-        contentDisposition: String,
-        mimeType: String,
-        contentLength: Long,
-    ) {
-        val onComplete = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == DownloadManager.ACTION_DOWNLOAD_COMPLETE) {
-                    val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
-                    if (downloadId != -1L) {
-                        Toast.makeText(context, "Downloading Complete", Toast.LENGTH_SHORT).show()
-                        openDownloadedFile(context, File(filePath), mimeType)
+    override fun onDownloadStart(url: String, userAgent: String, contentDisposition: String?,
+                                 mimeType: String?, contentLength: Long) {
+        if (!TrustedPwa.accepts(webView.url)) return
+        if (url.startsWith("blob:")) {
+            if (TrustedPwa.accepts(url.removePrefix("blob:"))) {
+                webView.loadUrl(JavaScriptInterfaceee.getBase64StringFromBlobUrl(url, mimeType ?: "application/octet-stream"))
+            }
+            return
+        }
+        worker.execute {
+            val saved = runCatching {
+                client.download(url).use { response ->
+                    if (response.code() != 200) throw IOException("Download refused")
+                    val body = response.body() ?: throw IOException("Empty download")
+                    val type = body.contentType()?.toString()?.substringBefore(';') ?: mimeType ?: "application/octet-stream"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, URLUtil.guessFileName(url, contentDisposition, type))
+                        put(MediaStore.Downloads.MIME_TYPE, type)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IOException("Unable to create download")
+                    try {
+                        val output = resolver.openOutputStream(uri) ?: throw IOException("No output stream")
+                        output.use { body.byteStream().copyTo(it) }
+                        values.clear()
+                        values.put(MediaStore.Downloads.IS_PENDING, 0)
+                        if (resolver.update(uri, values, null, null) != 1) throw IOException("Publish failed")
+                        uri to type
+                    } catch (e: Exception) {
+                        resolver.delete(uri, null, null)
+                        throw e
+                    }
+                }
+            }.getOrNull()
+            webView.post {
+                if (saved == null) {
+                    Toast.makeText(context, "Download blocked or unavailable", Toast.LENGTH_SHORT).show()
+                } else {
+                    val intent = Intent(Intent.ACTION_VIEW).setDataAndType(saved.first, saved.second)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try {
+                        context.startActivity(intent)
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, "Saved to Downloads", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
-        }
-
-        if (url.startsWith("blob")) {
-            // Handle blob URLs
-            webView.loadUrl(JavaScriptInterfaceee.getBase64StringFromBlobUrl(url, mimeType))
-        } else {
-            // Handle regular download URLs
-            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val uri = Uri.parse(url)
-            val request = DownloadManager.Request(uri)
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            request.setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType))
-            request.setMimeType(mimeType)
-            request.setDestinationInExternalPublicDir(
-                Environment.DIRECTORY_DOWNLOADS,
-                URLUtil.guessFileName(url, contentDisposition, mimeType),
-            )
-
-            filePath =
-
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path + File.separator + URLUtil.guessFileName(
-                    url,
-                    contentDisposition,
-                    mimeType,
-                )
-
-            manager.enqueue(request)
-            context.registerReceiver(
-                onComplete,
-                IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-                "com.ekincare.webutil.DOWNLOAD_COMPLETE_PERMISSION",
-                null,
-            )
         }
     }
 }

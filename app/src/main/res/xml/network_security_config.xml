@@ -1,25 +1,114 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- System CAs only (no user-installed CAs), no cleartext. -->
+    <!-- Everything else: system CAs only (no user-installed CAs), no cleartext. -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-
-    <!-- Pins Amazon CA keys (ACM). Covers app., app-test., staging. and every other subdomain.
-         Keep in sync with com.ekincare.sec.PinGuard.PINS. Bump expiration before it passes. -->
+    <!--
+        Pins = SHA-256 of SubjectPublicKeyInfo, per host: [leaf, Amazon intermediate].
+        Either matching is enough, so an ACM leaf renewal survives as long as ACM keeps
+        the same intermediate. Mirrored in com.ekincare.sec.PinGuard.hostPins — update both together.
+        Refresh: openssl s_client -connect HOST:443 -servername HOST -showcerts
+        No automatic expiry. Verify server chains before release and rotate pins before CA changes.
+    -->
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="true">ekincare.com</domain>
+        <domain includeSubdomains="false">app.ekincare.com</domain>
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
-        <pin-set expiration="2030-06-30">
-            <pin digest="SHA-256">G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=</pin> <!-- Amazon RSA 2048 M04 -->
-            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin> <!-- Amazon Root CA 1 -->
-            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin> <!-- Amazon Root CA 2 -->
-            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin> <!-- Amazon Root CA 3 -->
-            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin> <!-- Amazon Root CA 4 -->
+        <pin-set>
+            <!-- leaf CN=app.ekincare.com, notAfter 2027-03-31 -->
+            <pin digest="SHA-256">RbdmtARUNH30f4Bo9yTixagkd1UnThIduTW145N1VUE=</pin>
+            <!-- Amazon RSA 2048 M04, notAfter 2030-08-23 -->
+            <pin digest="SHA-256">G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=</pin>
+            <!-- Amazon Root CA 1-4: backup pins, survive an ACM intermediate rotation. Additional platform backups -->
+            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin>
+            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin>
+            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin>
+            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">www.ekincare.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+        <pin-set>
+            <!-- leaf CN=www.ekincare.com, notAfter 2027-03-31 -->
+            <pin digest="SHA-256">axypqta09WHsZkkRi++3RAFpFbKY6l/GRRpY5nb2Jjk=</pin>
+            <!-- Amazon RSA 2048 M01, notAfter 2030-08-23 -->
+            <pin digest="SHA-256">DxH4tt40L+eduF6szpY6TONlxhZhBd+pJ9wbHlQ2fuw=</pin>
+            <!-- Amazon Root CA 1-4: backup pins, survive an ACM intermediate rotation. Additional platform backups -->
+            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin>
+            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin>
+            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin>
+            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">ironman.ekincare.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+        <pin-set>
+            <!-- leaf CN=*.ekincare.com, notAfter 2027-05-21 -->
+            <pin digest="SHA-256">j8PhExxKWcT+3t+NhAvEl9M+wzcvPD5iMOX61dZuKjI=</pin>
+            <!-- Amazon RSA 2048 S21, notAfter 2029-07-07 -->
+            <pin digest="SHA-256">2PapRBB8oK8vWUGt2F5OvDkYXOCXOU4aHTiHNiWJbcs=</pin>
+            <!-- Amazon Root CA 1-4: backup pins, survive an ACM intermediate rotation. Additional platform backups -->
+            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin>
+            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin>
+            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin>
+            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">staging.ekincare.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+        <pin-set>
+            <!-- leaf CN=staging.ekincare.com, notAfter 2027-05-06 -->
+            <pin digest="SHA-256">+loLhH1R9MZLRGEi1LGctc72QflvjuWZm9edIPPWloI=</pin>
+            <!-- Amazon RSA 2048 M04, notAfter 2030-08-23 -->
+            <pin digest="SHA-256">G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=</pin>
+            <!-- Amazon Root CA 1-4: backup pins, survive an ACM intermediate rotation. Additional platform backups -->
+            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin>
+            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin>
+            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin>
+            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">app-test.ekincare.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+        <pin-set>
+            <!-- leaf CN=app-test.ekincare.com, notAfter 2027-05-06 -->
+            <pin digest="SHA-256">DbVD8yLuKL8BwQQ8+YQ//UX2phOmSTv1q3t91C1hSww=</pin>
+            <!-- Amazon RSA 2048 M04, notAfter 2030-08-23 -->
+            <pin digest="SHA-256">G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=</pin>
+            <!-- Amazon Root CA 1-4: backup pins, survive an ACM intermediate rotation. Additional platform backups -->
+            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin>
+            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin>
+            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin>
+            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">static.ekincare.com</domain>
+        <!-- Mirror the in-app intermediate and backup CA policy for static resources. -->
+        <pin-set>
+            <pin digest="SHA-256">DxH4tt40L+eduF6szpY6TONlxhZhBd+pJ9wbHlQ2fuw=</pin>
+            <pin digest="SHA-256">2PapRBB8oK8vWUGt2F5OvDkYXOCXOU4aHTiHNiWJbcs=</pin>
+            <pin digest="SHA-256">G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=</pin>
+            <pin digest="SHA-256">++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI=</pin>
+            <pin digest="SHA-256">f0KW/FtqTjs108NpYj42SrGvOB2PpxIVM8nWxjPqJGE=</pin>
+            <pin digest="SHA-256">NqvDJlas/GRcYbcWE8S/IceH9cq77kg0jVhZeAPXq8k=</pin>
+            <pin digest="SHA-256">9+ze1cZgR9KO1kZrVDxA4HQ6voHRCSVNz4RdTCx4U8U=</pin>
         </pin-set>
     </domain-config>
 </network-security-config>

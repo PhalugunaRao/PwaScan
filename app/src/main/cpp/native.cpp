@@ -3,7 +3,8 @@
 // - Raw syscalls on arm64 (svc #0), so hooks on libc open/read/access don't blind the checks.
 // - All strings XOR-encoded at compile time, so `strings libkc.so` reveals nothing to search for.
 // - JNI methods registered in JNI_OnLoad (no Java_com_... exported symbols to find).
-// - Watchdog thread re-checks every 5 s and kills the process silently (no alert = no hint which check fired).
+// - Watchdog thread re-checks every 1 s. Frida/hook hit: wipe app data + kill. Root hit: silent kill.
+// - Frida/hook checks run in every release build, independent of ROOT_CHECK (mirrors iOS).
 // ponytail: still bypassable by a determined reverser (patch the .so / hook svc). Real fix = Play Integrity on backend.
 #include <jni.h>
 #include <fcntl.h>
@@ -134,12 +135,16 @@ int su_binaries() {
     return 0;
 }
 
-int maps_and_mounts() {
+int hook_maps() {
     DEC(maps, "/proc/self/maps");
     DEC(mapN, "frida|gum-js|gadget|substrate|XposedBridge|lspd|edxp");
+    return file_has_any(maps, mapN) ? MAPS : 0;
+}
+
+int root_mounts() {
     DEC(mounts, "/proc/self/mounts");
     DEC(mntN, "magisk|kernelsu|apatch|/sbin/.core|core/mirror");
-    return (file_has_any(maps, mapN) ? MAPS : 0) | (file_has_any(mounts, mntN) ? MOUNTS : 0);
+    return file_has_any(mounts, mntN) ? MOUNTS : 0;
 }
 
 int tracer() {
@@ -240,28 +245,108 @@ int dangerous_props() {
     return 0;
 }
 
-int scan() {
-    return su_binaries() | maps_and_mounts() | tracer() | frida_port() | frida_threads() | frida_fds() |
-           inline_hooks() | dangerous_props();
+// Instrumentation only (Frida, hooks, debugger). Runs in every release build, root check on or off,
+// because pinning means nothing once a hook framework is inside the process.
+int instr() {
+    return hook_maps() | tracer() | frida_port() | frida_threads() | frida_fds() | inline_hooks();
+}
+
+int root_signals() { return su_binaries() | root_mounts() | dangerous_props(); }
+int scan() { return root_signals() | instr(); }
+
+bool jni_failed(JNIEnv *env) {
+    if (!env->ExceptionCheck()) return false;
+    env->ExceptionClear();
+    return true;
+}
+
+// Wipe the session (prefs, cookies, WebView storage, DBs, cache) via
+// ActivityManager.clearApplicationUserData(), then die by raw syscall.
+// The kill is not a Java call, so hooking the wipe or any Kotlin caller does not stop it.
+[[noreturn]] void trip(JNIEnv *env, jobject ctx) {
+    if (env && ctx) {
+        DEC(gsn, "getSystemService");
+        DEC(gss, "(Ljava/lang/String;)Ljava/lang/Object;");
+        DEC(act, "activity");
+        DEC(cun, "clearApplicationUserData");
+        DEC(cus, "()Z");
+        jclass cc = env->GetObjectClass(ctx);
+        jmethodID gs = env->GetMethodID(cc, gsn, gss);
+        if (!jni_failed(env) && gs) {
+            jobject am = env->CallObjectMethod(ctx, gs, env->NewStringUTF(act));
+            if (!jni_failed(env) && am) {
+                jmethodID cu = env->GetMethodID(env->GetObjectClass(am), cun, cus);
+                if (!jni_failed(env) && cu) {
+                    env->CallBooleanMethod(am, cu);
+                    jni_failed(env);
+                }
+            }
+        }
+    }
+    rsys(__NR_exit_group, 0);
+    __builtin_unreachable();
+}
+
+JavaVM *g_vm = nullptr;
+jobject g_ctx = nullptr;  // application context, global ref held for the watchdog
+bool g_full = false;      // watchdog also checks root (ROOT_CHECK builds)
+
+long now_ms() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
 void *watchdog(void *) {
+    JNIEnv *env = nullptr;
     for (;;) {
-        timespec ts{5, 0};
+        timespec ts{1, 0};  // 1 s, same cadence as iOS
         rsys(__NR_nanosleep, reinterpret_cast<long>(&ts), 0);
-        if (scan()) rsys(__NR_exit_group, 0);
+        if (instr()) {
+            if (!env) g_vm->AttachCurrentThread(&env, nullptr);
+            trip(env, g_ctx);
+        }
+        if (g_full && root_signals()) rsys(__NR_exit_group, 0);  // root found later: silent kill, as before
     }
     return nullptr;
 }
 
 jint JNICALL n_scan(JNIEnv *, jclass) { return scan(); }
 
-void JNICALL n_start(JNIEnv *, jclass) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
-    pthread_once(&once, [] {
-        pthread_t t;
-        if (pthread_create(&t, nullptr, watchdog, nullptr) == 0) pthread_detach(t);
-    });
+// Kotlin serializes startup. Publish only after successful thread creation.
+bool started = false;
+
+jboolean JNICALL n_start(JNIEnv *env, jclass, jobject ctx, jboolean full) {
+    if (full && root_signals()) return JNI_FALSE;
+    if (__atomic_load_n(&started, __ATOMIC_ACQUIRE)) return g_full == (full == JNI_TRUE);
+    g_ctx = env->NewGlobalRef(ctx);
+    if (!g_ctx) return JNI_FALSE;
+    g_full = full == JNI_TRUE;
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, watchdog, nullptr) != 0) {
+        env->DeleteGlobalRef(g_ctx);
+        g_ctx = nullptr;
+        return JNI_FALSE;
+    }
+    pthread_detach(thread);
+    __atomic_store_n(&started, true, __ATOMIC_RELEASE);
+    return JNI_TRUE;
+}
+
+// Do not reuse a prior root verdict for protected requests.
+jboolean JNICALL n_allowed(JNIEnv *, jclass, jboolean full) {
+    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE) || g_full != (full == JNI_TRUE)) return JNI_FALSE;
+    return !g_full || root_signals() == 0;
+}
+
+// Per-request guard: wipe + kill inline on detection, return nothing (no boolean for a hook to flip).
+// Throttled to one scan a second; the scan walks /proc so running it on every asset would cost.
+void JNICALL n_guard(JNIEnv *env, jclass, jobject ctx) {
+    static long last = 0;
+    long t = now_ms();
+    if (t - __atomic_load_n(&last, __ATOMIC_RELAXED) < 1000) return;
+    __atomic_store_n(&last, t, __ATOMIC_RELAXED);
+    if (instr()) trip(env, ctx);
 }
 
 }  // namespace
@@ -269,14 +354,22 @@ void JNICALL n_start(JNIEnv *, jclass) {
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
     JNIEnv *env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+    g_vm = vm;
     DEC(cls, "com/ekincare/sec/N");
     DEC(m1, "a");
     DEC(m2, "b");
+    DEC(m3, "c");
+    DEC(m4, "d");
+    DEC(s4, "(Z)Z");
     DEC(s1, "()I");
-    DEC(s2, "()V");
+    DEC(s2, "(Landroid/content/Context;Z)Z");
+    DEC(s3, "(Landroid/content/Context;)V");
     jclass c = env->FindClass(cls);
     if (!c) return JNI_ERR;
-    JNINativeMethod ms[] = {{m1, s1, reinterpret_cast<void *>(n_scan)}, {m2, s2, reinterpret_cast<void *>(n_start)}};
-    if (env->RegisterNatives(c, ms, 2) != 0) return JNI_ERR;
+    JNINativeMethod ms[] = {{m1, s1, reinterpret_cast<void *>(n_scan)},
+                            {m2, s2, reinterpret_cast<void *>(n_start)},
+                            {m3, s3, reinterpret_cast<void *>(n_guard)},
+                            {m4, s4, reinterpret_cast<void *>(n_allowed)}};
+    if (env->RegisterNatives(c, ms, 4) != 0) return JNI_ERR;
     return JNI_VERSION_1_6;
 }

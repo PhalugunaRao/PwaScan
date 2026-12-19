@@ -53,7 +53,7 @@ class ReusableChromeClient(
         origin: String?,
         callback: GeolocationPermissions.Callback?,
     ) {
-        callback?.invoke(origin, true, true)
+        callback?.invoke(origin, TrustedPwa.accepts(origin), false)
     }
 
     override fun onPermissionRequest(request: PermissionRequest?) {
@@ -62,7 +62,7 @@ class ReusableChromeClient(
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
         val msg = consoleMessage.message()
-        println("===msg====$msg")
+        if (BuildConfig.DEBUG) Log.d("WebView", msg.orEmpty())
         if (!isReloading && msg != null && msg.contains("Uncaught SecurityError") && msg.contains("localStorage")) {
             isReloading = true
             val myWebView = (mActivity as PwaWebViewActivity).getWebView()

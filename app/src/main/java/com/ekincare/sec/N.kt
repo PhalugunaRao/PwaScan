@@ -13,6 +13,7 @@ internal object N {
     @JvmStatic external fun b(ctx: Context, full: Boolean, watched: Array<Class<*>>): Boolean
 
     @JvmStatic external fun d(full: Boolean): Boolean
+    @JvmStatic external fun lastPass(): Long
 
     /** Frida/hook check; on detection wipes app data and kills the process inside native. Throttled to 1/s. */
     @JvmStatic external fun c(ctx: Context)

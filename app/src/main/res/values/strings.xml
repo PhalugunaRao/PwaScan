@@ -27,4 +27,6 @@
     <string name="action_cancel">" Cancel"</string>
     <string name="ok">"Ok"</string>
 
+    <string name="device_unverified_title">Device verification unavailable</string>
+    <string name="device_unverified_message">We could not verify device security. Check your connection and reopen ekincare. If this continues, contact support.</string>
 </resources>

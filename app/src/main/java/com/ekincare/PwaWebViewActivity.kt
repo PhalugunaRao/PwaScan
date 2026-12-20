@@ -50,6 +50,7 @@ import com.ekincare.utils.whiteStatus
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
 import com.ekincare.sec.EnvGuard
+import com.ekincare.sec.BootState
 import android.webkit.WebResourceResponse
 import android.webkit.WebResourceRequest
 import android.webkit.ServiceWorkerController
@@ -143,18 +144,30 @@ class PwaWebViewActivity : AppCompatActivity() ,
             }
         }
 
+        private val monitorHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        private val monitorCheck = object : Runnable {
+            override fun run() {
+                EnvGuard.requireLiveMonitor()
+                monitorHandler.postDelayed(this, 1000L)
+            }
+        }
+
         override fun onResume() {
             super.onResume()
             // Re-check: Frida/hooks are often attached after launch.
             EnvGuard.guard(this, deep = true)
-            if (EnvGuard.isCompromised(this)) endUnsafeSession()
-            if (!EnvGuard.ensureWatchdog(this)) {
-                endUnsafeSession()
+            verifyDeviceAccess()
+            if (!BuildConfig.DEBUG) {
+                EnvGuard.setForeground(true)
+                monitorHandler.removeCallbacks(monitorCheck)
+                monitorCheck.run()
             }
             MfaManager(this).authenticationPromptShown = false
         }
 
         override fun onPause() {
+            monitorHandler.removeCallbacks(monitorCheck)
+            EnvGuard.setForeground(false)
             super.onPause()
             appInBackground = true
         }
@@ -229,25 +242,39 @@ class PwaWebViewActivity : AppCompatActivity() ,
             }
         }
 
-    private fun endUnsafeSession(): Nothing {
+    private fun verifyDeviceAccess() {
+        if (EnvGuard.isCompromised(this)) endUnsafeSession()
+        when (EnvGuard.bootVerdict) {
+            BootState.Verdict.UNSAFE -> endUnsafeSession(unverified = true)
+            BootState.Verdict.UNAVAILABLE -> endUnsafeSession(unverified = true, clearSession = false)
+            BootState.Verdict.VERIFIED_BOOT -> Unit
+        }
+        if (!EnvGuard.ensureWatchdog(this)) endUnsafeSession(unverified = true)
+    }
+
+    private fun endUnsafeSession(unverified: Boolean = false, clearSession: Boolean = true): Nothing {
         // Cleanup must never prevent termination. The warning lives in a separate process.
         try {
             if (::webView.isInitialized) {
                 runCatching {
                     webView.stopLoading()
                     webView.clearHistory()
-                    webView.clearCache(true)
+                    if (clearSession) webView.clearCache(true)
                     (webView.parent as? android.view.ViewGroup)?.removeView(webView)
                     webView.destroy()
                 }
             }
-            runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
-            runCatching {
-                val cookies = CookieManager.getInstance()
-                cookies.removeAllCookies(null)
-                cookies.flush()
+            // Temporary hardware provisioning errors must not erase the user's stored session.
+            if (clearSession) {
+                runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                runCatching {
+                    val cookies = CookieManager.getInstance()
+                    cookies.removeAllCookies(null)
+                    cookies.flush()
+                }
             }
             startActivity(Intent(this, RootedDeviceWarningActivity::class.java)
+                .putExtra("unverified", unverified)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         } finally {
             android.os.Process.killProcess(android.os.Process.myPid())
@@ -282,10 +309,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
                 EnvGuard.closeProcess()
             }
             EnvGuard.guard(this, deep = true) // Frida/hooks: every release build, wipes + kills on hit
-            if (EnvGuard.isCompromised(this)) endUnsafeSession()
-            if (!EnvGuard.ensureWatchdog(this)) {
-                endUnsafeSession()
-            }
+            verifyDeviceAccess()
 
             binding = DataBindingUtil.setContentView(this, R.layout.web_activity)
             mfa()
@@ -381,6 +405,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
 
         override fun onNewIntent(intent: Intent) {
             super.onNewIntent(intent)
+            verifyDeviceAccess()
             setIntent(intent)  // Update the intent held by the activity
             handleIntent(intent)
         }
@@ -463,6 +488,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
         }
 
         override fun onNativewMethod(data: String?) {
+            if (!TrustedPwa.accepts(webView.url) || !EnvGuard.allowProtectedAccess(this)) return
             webViewMethodHandler.handleOnNativeMethod(this, data)
         }
 

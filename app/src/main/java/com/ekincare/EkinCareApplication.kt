@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.res.Resources
 
-class EkinCareApplication: Application() {
+open class EkinCareApplication: Application() {
 
     // Load libkc.so before any Activity exists: in release its JNI_OnLoad checks for Frida and starts
     // the native watchdog itself. Main process only, so the :warning screen process is not killed.

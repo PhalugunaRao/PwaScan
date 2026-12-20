@@ -7,56 +7,54 @@ import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 
-/**
- * Unlocked bootloader / unverified boot, read from Android hardware key attestation.
- * Rooting needs an unlocked bootloader, and root-hiding modules cannot change what the TEE signs
- * (short of a leaked-keybox spoof). Locked + self-signed (e.g. GrapheneOS) is allowed.
- * ponytail: verdict is read on the device, not verified against Google's root on a server.
- * Upgrade path: send the chain to the backend with Play Integrity.
- */
+/** Local boot evidence only. This process cannot establish an independent trust anchor. */
 internal object BootState {
 
     private const val ATTESTATION_OID = "1.3.6.1.4.1.11129.2.1.17"
     private const val ROOT_OF_TRUST_TAG = 704
     private const val VERIFIED = 0
-    private const val SELF_SIGNED = 1
+    enum class Verdict { VERIFIED_BOOT, UNSAFE, UNAVAILABLE }
 
-    /** true = unlocked bootloader or unverified/failed boot. No attestation support / any error = false (no signal). */
-    fun unlocked(): Boolean = runCatching {
+    fun check(): Verdict = runCatching {
+        val challenge = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val alias = "kc_boot_" + System.nanoTime()
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         try {
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+            val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                 initialize(
                     KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                         .setDigests(KeyProperties.DIGEST_SHA256)
-                        .setAttestationChallenge(ByteArray(16).also { SecureRandom().nextBytes(it) })
+                        .setAttestationChallenge(challenge)
                         .build()
                 )
             }.generateKeyPair()
-            val leaf = ks.getCertificateChain(alias)?.firstOrNull() as? X509Certificate
-            val ext = leaf?.getExtensionValue(ATTESTATION_OID)
-            ext != null && compromised(ext)
+            val chain = ks.getCertificateChain(alias).map { it as X509Certificate }
+            require(chain.size > 1 && chain.first().publicKey.encoded.contentEquals(pair.public.encoded))
+            // Check consistency of the supplied chain. Its root is not independently attested here.
+            chain.zipWithNext().forEach { (child, issuer) -> child.verify(issuer.publicKey) }
+            val extension = chain.asReversed().firstNotNullOf { it.getExtensionValue(ATTESTATION_OID) }
+            evaluate(extension, challenge)
         } finally {
             runCatching { ks.deleteEntry(alias) }
         }
-    }.getOrDefault(false)
+    }.getOrDefault(Verdict.UNAVAILABLE)
 
-    /** Parses the attestation extension (DER OCTET STRING wrapping KeyDescription). */
-    internal fun compromised(ext: ByteArray): Boolean {
-        val keyDescription = Der.read(Der.read(ext).single().value).single()
-        val fields = Der.read(keyDescription.value)
-        if (fields[1].value.firstOrNull()?.toInt() == 0) return false // software attestation: no hardware signal
-        // hardwareEnforced (7) first, then softwareEnforced (6)
-        for (list in listOf(fields.getOrNull(7), fields.getOrNull(6))) {
-            val tagged = Der.read(list?.value ?: continue).firstOrNull { it.cls == 2 && it.tag == ROOT_OF_TRUST_TAG } ?: continue
-            val rootOfTrust = Der.read(Der.read(tagged.value).single().value)
-            val deviceLocked = rootOfTrust[1].value.firstOrNull()?.toInt() != 0
-            val bootState = rootOfTrust[2].value.firstOrNull()?.toInt() ?: return true
-            return !deviceLocked || (bootState != VERIFIED && bootState != SELF_SIGNED)
+    internal fun evaluate(ext: ByteArray, challenge: ByteArray): Verdict = runCatching {
+        fun Der.Tlv.field(expected: Int): ByteArray {
+            require(cls == 0 && tag == expected)
+            return value
         }
-        return false
-    }
+        fun Der.Tlv.number() = field(10).single().toInt()
+        val wrapped = Der.read(ext).single().field(4)
+        val fields = Der.read(Der.read(wrapped).single().field(16))
+        require(fields.size == 8 && fields[1].number() in 1..2 && fields[3].number() in 1..2)
+        require(challenge.isNotEmpty() && fields[4].field(4).contentEquals(challenge))
+        val hardware = Der.read(fields[7].field(16))
+        val tagged = hardware.single { it.cls == 2 && it.tag == ROOT_OF_TRUST_TAG }
+        val root = Der.read(Der.read(tagged.value).single().field(16))
+        val locked = root[1].field(1).single().toInt() == -1
+        if (locked && root[2].number() == VERIFIED) Verdict.VERIFIED_BOOT else Verdict.UNSAFE
+    }.getOrDefault(Verdict.UNAVAILABLE)
 
     // Minimal DER reader: enough for the attestation extension (multi-byte tags, long-form lengths).
     internal object Der {
@@ -78,10 +76,11 @@ internal object BootState {
                 var len = b[i++].toInt() and 0xff
                 if (len and 0x80 != 0) {
                     val n = len and 0x7f
+                    require(n in 1..4)
                     len = 0
                     repeat(n) { len = (len shl 8) or (b[i++].toInt() and 0xff) }
                 }
-                require(len >= 0 && i + len <= b.size) { "bad DER length" }
+                require(len in 0..(b.size - i)) { "bad DER length" }
                 out += Tlv(first shr 6, tag, b.copyOfRange(i, i + len))
                 i += len
             }

@@ -30,12 +30,13 @@ internal object EnvGuard {
             hookFrameworkLoaded() ||
             fridaPresent() ||
             Debug.isDebuggerConnected() ||
-            nativeCompromised() ||
-            (!BuildConfig.DEBUG && bootUnlocked)
+            nativeCompromised()
 
-    // Hardware attestation of the boot state: Magisk DenyList / Shamiko hide su and mounts, not this.
-    // Computed once per process (key generation in the TEE takes ~100-500 ms).
-    private val bootUnlocked: Boolean by lazy { BootState.unlocked() }
+    // Boot state is fixed until reboot. Avoid generating a fresh key for every WebView request.
+    val bootVerdict by lazy {
+        if (BuildConfig.DEBUG || !BuildConfig.ROOT_CHECK) BootState.Verdict.VERIFIED_BOOT
+        else BootState.check()
+    }
 
     // Skipped in debug so emulators / debug builds keep working for developers.
     private fun nativeCompromised(): Boolean {
@@ -73,9 +74,29 @@ internal object EnvGuard {
                 arrayOf(EnvGuard::class.java, PinGuard::class.java, BootState::class.java))
         }.getOrDefault(false))
 
+    // Allow scheduling jitter when Android unfreezes a background process.
+    @Volatile private var foregroundSince: Long? = null
+
+    fun setForeground(active: Boolean) {
+        foregroundSince = if (active) android.os.SystemClock.uptimeMillis() else null
+    }
+
+    internal fun recentPass(now: Long, since: Long, completed: Long): Boolean {
+        if (completed < 0 || completed > now || since > now) return false
+        return now - since < 5000L || (completed > 0 && now - completed < 5000L)
+    }
+
+    fun requireLiveMonitor() {
+        if (BuildConfig.DEBUG) return
+        val since = foregroundSince ?: return
+        val completed = runCatching { N.lastPass() }.getOrElse { closeProcess() }
+        if (!recentPass(android.os.SystemClock.uptimeMillis(), since, completed)) closeProcess()
+    }
+
     fun allowProtectedAccess(ctx: Context): Boolean {
         if (BuildConfig.DEBUG) return true
-        val allowed = nativeLoaded && runCatching {
+        requireLiveMonitor()
+        val allowed = nativeLoaded && bootVerdict == BootState.Verdict.VERIFIED_BOOT && runCatching {
             guard(ctx)
             N.d(BuildConfig.ROOT_CHECK)
         }.getOrDefault(false)

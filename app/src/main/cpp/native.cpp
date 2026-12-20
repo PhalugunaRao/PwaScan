@@ -346,14 +346,26 @@ bool java_hooked(JNIEnv *env) {
     return hit;
 }
 
+// CLOCK_MONOTONIC matches Android SystemClock.uptimeMillis (excludes deep sleep).
+// Zero means no completed check. Publish only after the full pass succeeds.
+alignas(8) int64_t last_pass = 0;
+jlong JNICALL last_completed_pass(JNIEnv *, jclass) {
+    return __atomic_load_n(&last_pass, __ATOMIC_ACQUIRE);
+}
+
 void *watchdog(void *) {
     JNIEnv *env = nullptr;
-    g_vm->AttachCurrentThreadAsDaemon(&env, nullptr);  // needed for the Java-hook scan and the wipe
+    if (g_vm->AttachCurrentThreadAsDaemon(&env, nullptr) != JNI_OK || !env) return nullptr;
     for (;;) {
         timespec ts{1, 0};  // 1 s, same cadence as iOS
         rsys(__NR_nanosleep, reinterpret_cast<long>(&ts), 0);
         if (instr() || java_hooked(env)) trip(env, __atomic_load_n(&g_ctx, __ATOMIC_ACQUIRE));  // null ctx: kill, no wipe
         if (g_full && root_signals()) rsys(__NR_exit_group, 0);  // root found later: silent kill, as before
+        timespec completed{};
+        if (clock_gettime(CLOCK_MONOTONIC, &completed) == 0) {
+            const int64_t ms = int64_t(completed.tv_sec) * 1000 + completed.tv_nsec / 1000000;
+            __atomic_store_n(&last_pass, ms, __ATOMIC_RELEASE);
+        }
     }
     return nullptr;
 }
@@ -422,6 +434,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
     DEC(m2, "b");
     DEC(m3, "c");
     DEC(m4, "d");
+    DEC(m5, "lastPass");
+    DEC(s5, "()J");
     DEC(s4, "(Z)Z");
     DEC(s1, "()I");
     DEC(s2, "(Landroid/content/Context;Z[Ljava/lang/Class;)Z");
@@ -431,7 +445,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
     JNINativeMethod ms[] = {{m1, s1, reinterpret_cast<void *>(n_scan)},
                             {m2, s2, reinterpret_cast<void *>(n_start)},
                             {m3, s3, reinterpret_cast<void *>(n_guard)},
-                            {m4, s4, reinterpret_cast<void *>(n_allowed)}};
+                            {m4, s4, reinterpret_cast<void *>(n_allowed)},
+                            {m5, s5, reinterpret_cast<void *>(last_completed_pass)}};
     // One at a time: if R8 ever strips an unused native from N, only that method is missing.
     // Registering all at once would fail the whole library, and EnvGuard treats a library that
     // fails to load as tampering (wipe + kill) - that killed the VAPT build on a clean phone.

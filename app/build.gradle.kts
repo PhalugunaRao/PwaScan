@@ -3,6 +3,11 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+// Only the opt-in shielded variant resolves the third-party SDK.
+val withFreeRasp = providers.gradleProperty("withFreeRasp").orNull == "true"
+val watcherAddress = providers.gradleProperty("talsecWatcherMail")
+    .orElse(providers.environmentVariable("TALSEC_WATCHER_MAIL"))
+
 android {
     namespace = "com.ekincare"
     compileSdk = 35
@@ -42,6 +47,20 @@ android {
             // libkc.so starts its Frida/root watchdog itself at load (release only; debug keeps debuggers working).
             externalNativeBuild { cmake { cppFlags += "-DKC_ENFORCE=1" } }
         }
+        if (withFreeRasp) {
+            val baseRelease = getByName("release")
+            val address = watcherAddress.orNull?.trim().orEmpty()
+            require(address.matches(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}"))) {
+                "Set TALSEC_WATCHER_MAIL to an approved security mailbox for the shielded build."
+            }
+            create("shielded") {
+                initWith(baseRelease)
+                matchingFallbacks += "release"
+                versionNameSuffix = "-shielded"
+                buildConfigField("String", "TALSEC_WATCHER_MAIL", "\"${address}\"")
+                externalNativeBuild { cmake { cppFlags += "-DKC_ENFORCE=1" } }
+            }
+        }
         // Only explicit VAPT builds may disable controls. Release ignores both properties.
         // ./gradlew assembleVapt -PsslOff and/or -ProotOff
         if (project.hasProperty("sslOff") || project.hasProperty("rootOff")) {
@@ -78,6 +97,9 @@ android {
 }
 
 dependencies {
+    if (withFreeRasp) {
+        add("shieldedImplementation", "com.aheaditec.talsec.security:TalsecSecurity-Community:18.3.0")
+    }
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)

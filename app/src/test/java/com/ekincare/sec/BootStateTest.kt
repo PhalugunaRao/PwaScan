@@ -1,7 +1,7 @@
 package com.ekincare.sec
 
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import com.ekincare.sec.BootState.Verdict
 import org.junit.Test
 
 class BootStateTest {
@@ -18,15 +18,33 @@ class BootStateTest {
     private fun bool(v: Boolean) = tlv(byteArrayOf(0x01), byteArrayOf(if (v) 0xFF.toByte() else 0))
 
     // [704] EXPLICIT = context-specific constructed, multi-byte tag: 0xBF 0x85 0x40
-    private fun ext(securityLevel: Int, locked: Boolean, bootState: Int): ByteArray {
+    private val challenge = ByteArray(32) { it.toByte() }
+    private fun ext(securityLevel: Int, locked: Boolean, bootState: Int, hardware: Boolean = true): ByteArray {
         val rootOfTrust = tlv(byteArrayOf(0xBF.toByte(), 0x85.toByte(), 0x40), seq(octets(ByteArray(32)), bool(locked), enum(bootState)))
-        val keyDescription = seq(int(3), enum(securityLevel), int(4), enum(securityLevel), octets(), octets(), seq(), seq(rootOfTrust))
+        val keyDescription = seq(int(3), enum(securityLevel), int(4), enum(securityLevel), octets(challenge), octets(), if (hardware) seq() else seq(rootOfTrust), if (hardware) seq(rootOfTrust) else seq())
         return octets(keyDescription)
     }
 
-    @Test fun lockedVerifiedDeviceIsClean() = assertFalse(BootState.compromised(ext(1, locked = true, bootState = 0)))
-    @Test fun lockedSelfSignedRomIsAllowed() = assertFalse(BootState.compromised(ext(1, locked = true, bootState = 1)))
-    @Test fun unlockedBootloaderIsCompromised() = assertTrue(BootState.compromised(ext(1, locked = false, bootState = 2)))
-    @Test fun unverifiedBootIsCompromised() = assertTrue(BootState.compromised(ext(1, locked = true, bootState = 2)))
-    @Test fun softwareAttestationGivesNoSignal() = assertFalse(BootState.compromised(ext(0, locked = false, bootState = 2)))
+    @Test fun verifiedHardwareBoot() {
+        for (level in 1..2) assertEquals(Verdict.VERIFIED_BOOT, BootState.evaluate(ext(level, true, 0), challenge))
+    }
+
+    @Test fun rejectsUnlockedAndCustomBoot() {
+        assertEquals(Verdict.UNSAFE, BootState.evaluate(ext(1, false, 0), challenge))
+        for (state in 1..3) assertEquals(Verdict.UNSAFE, BootState.evaluate(ext(1, true, state), challenge))
+    }
+
+    @Test fun missingHardwareEvidenceIsUnavailable() {
+        assertEquals(Verdict.UNAVAILABLE, BootState.evaluate(ext(0, true, 0), challenge))
+        assertEquals(Verdict.UNAVAILABLE, BootState.evaluate(ext(1, true, 0, false), challenge))
+    }
+
+    @Test fun mismatchedChallengeIsUnavailable() {
+        assertEquals(Verdict.UNAVAILABLE, BootState.evaluate(ext(1, true, 0), ByteArray(32)))
+    }
+
+    @Test fun truncatedResponsesAreUnavailable() {
+        val valid = ext(1, true, 0)
+        for (size in valid.indices) assertEquals(Verdict.UNAVAILABLE, BootState.evaluate(valid.copyOf(size), challenge))
+    }
 }

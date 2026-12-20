@@ -57,13 +57,41 @@ internal object EnvGuard {
         if (deep && (hookFrameworkLoaded() || fridaPresent() || Debug.isDebuggerConnected())) trip(ctx)
     }
 
-    // Block + end the session, same as native trip(): delete the WebView profile (PWA cookies,
-    // localStorage, IndexedDB, service worker) and the HTTP cache, keep other app data, then die.
+    // Block + end the session, same as native trip(), then die.
     private fun trip(ctx: Context) {
-        runCatching { File(ctx.dataDir, "app_webview").deleteRecursively() }
-        runCatching { ctx.cacheDir.deleteRecursively() }
+        endSession(ctx)
         Process.killProcess(Process.myPid())
         exitProcess(0)
+    }
+
+    // Same name as INCIDENT in native.cpp trip().
+    private const val INCIDENT = "kc_incident"
+
+    /**
+     * Ends the PWA session synchronously: deletes the WebView profile (cookies, localStorage,
+     * IndexedDB, service worker) and the HTTP cache, keeps other app data. The incident marker is
+     * written first, so a cleanup cut short by the kill is finished on the next launch.
+     * CookieManager / WebStorage clears are asynchronous and do not survive an immediate kill.
+     */
+    fun endSession(ctx: Context) {
+        runCatching { File(ctx.dataDir, INCIDENT).createNewFile() }
+        wipeSession(ctx.dataDir, ctx.cacheDir)
+    }
+
+    /** Call before any WebView exists in this process: finishes an interrupted session wipe. */
+    fun finishPendingCleanup(ctx: Context) = finishPendingCleanup(ctx.dataDir, ctx.cacheDir)
+
+    internal fun finishPendingCleanup(dataDir: File, cacheDir: File) {
+        val marker = File(dataDir, INCIDENT)
+        if (!marker.exists()) return
+        wipeSession(dataDir, cacheDir)
+        // Keep the marker until the profile is really gone, so the next launch tries again.
+        if (!File(dataDir, "app_webview").exists()) marker.delete()
+    }
+
+    private fun wipeSession(dataDir: File, cacheDir: File) {
+        runCatching { File(dataDir, "app_webview").deleteRecursively() }
+        runCatching { cacheDir.deleteRecursively() }
     }
 
     /** Native watchdog, every 1 s: Frida/hooks always (end session + kill); root too in ROOT_CHECK builds (silent kill). */

@@ -286,6 +286,7 @@ void rm_tree(int dirfd, const char *name, int depth) {
     DEC(fmt, "/data/user/%ld/%s");
     DEC(web, "app_webview");
     DEC(cache, "cache");
+    DEC(incident, "kc_incident");  // same name as INCIDENT in EnvGuard.kt
     char pkg[128] = {0};
     int fd = r_open(cmdline);
     if (fd >= 0) {
@@ -297,6 +298,10 @@ void rm_tree(int dirfd, const char *name, int depth) {
         snprintf(dir, sizeof dir, fmt, rsys(__NR_getuid) / 100000, pkg);
         int dfd = r_open(dir, O_RDONLY | O_DIRECTORY);
         if (dfd >= 0) {
+            // Marker first: if the kill cuts the wipe short, the next launch finishes it.
+            int mfd = static_cast<int>(rsys(__NR_openat, dfd, reinterpret_cast<long>(incident),
+                                            O_CREAT | O_WRONLY | O_CLOEXEC, 0600));
+            if (mfd >= 0) r_close(mfd);
             rm_tree(dfd, web, 0);
             rm_tree(dfd, cache, 0);
             r_close(dfd);

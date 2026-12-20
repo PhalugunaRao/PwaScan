@@ -3,7 +3,7 @@
 // - Raw syscalls on arm64 (svc #0), so hooks on libc open/read/access don't blind the checks.
 // - All strings XOR-encoded at compile time, so `strings libkc.so` reveals nothing to search for.
 // - JNI methods registered in JNI_OnLoad (no Java_com_... exported symbols to find).
-// - Watchdog starts itself in JNI_OnLoad (release), not from Java; re-checks every 1 s. Frida/hook hit: wipe app data + kill. Root hit: silent kill.
+// - Watchdog starts itself in JNI_OnLoad (release), not from Java; re-checks every 1 s. Frida/hook hit: end session (WebView data + cache) + kill. Root hit: silent kill.
 // - Frida/hook checks run in every release build, independent of ROOT_CHECK (mirrors iOS).
 // ponytail: still bypassable by a determined reverser (patch the .so / hook svc). Real fix = Play Integrity on backend.
 #include <jni.h>
@@ -260,27 +260,46 @@ bool jni_failed(JNIEnv *env) {
     return true;
 }
 
-// Wipe the session (prefs, cookies, WebView storage, DBs, cache) via
-// ActivityManager.clearApplicationUserData(), then die by raw syscall.
-// The kill is not a Java call, so hooking the wipe or any Kotlin caller does not stop it.
-[[noreturn]] void trip(JNIEnv *env, jobject ctx) {
-    if (env && ctx) {
-        DEC(gsn, "getSystemService");
-        DEC(gss, "(Ljava/lang/String;)Ljava/lang/Object;");
-        DEC(act, "activity");
-        DEC(cun, "clearApplicationUserData");
-        DEC(cus, "()Z");
-        jclass cc = env->GetObjectClass(ctx);
-        jmethodID gs = env->GetMethodID(cc, gsn, gss);
-        if (!jni_failed(env) && gs) {
-            jobject am = env->CallObjectMethod(ctx, gs, env->NewStringUTF(act));
-            if (!jni_failed(env) && am) {
-                jmethodID cu = env->GetMethodID(env->GetObjectClass(am), cun, cus);
-                if (!jni_failed(env) && cu) {
-                    env->CallBooleanMethod(am, cu);
-                    jni_failed(env);
-                }
-            }
+// Delete a file or directory tree under dirfd with raw syscalls only (no libc/Java call to hook).
+void rm_tree(int dirfd, const char *name, int depth) {
+    if (depth > 24 || rsys(__NR_unlinkat, dirfd, reinterpret_cast<long>(name), 0) == 0) return;
+    int fd = static_cast<int>(rsys(__NR_openat, dirfd, reinterpret_cast<long>(name),
+                                   O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (fd < 0) return;
+    alignas(8) char buf[2048];
+    for (long n; (n = rsys(__NR_getdents64, fd, reinterpret_cast<long>(buf), sizeof buf)) > 0;) {
+        for (long off = 0; off < n;) {
+            auto *d = reinterpret_cast<Dirent64 *>(buf + off);
+            off += d->reclen;
+            if (strcmp(d->name, ".") != 0 && strcmp(d->name, "..") != 0) rm_tree(fd, d->name, depth + 1);
+        }
+    }
+    r_close(fd);
+    rsys(__NR_unlinkat, dirfd, reinterpret_cast<long>(name), AT_REMOVEDIR);
+}
+
+// End the signed-in session without erasing the rest of the app's data: the PWA login lives in the
+// WebView profile (cookies, localStorage, IndexedDB, service worker) and its HTTP cache.
+// Data dir = /data/user/<uid / 100000>/<package>, so work profiles and secondary users are covered.
+[[noreturn]] void trip() {
+    DEC(cmdline, "/proc/self/cmdline");
+    DEC(fmt, "/data/user/%ld/%s");
+    DEC(web, "app_webview");
+    DEC(cache, "cache");
+    char pkg[128] = {0};
+    int fd = r_open(cmdline);
+    if (fd >= 0) {
+        r_read(fd, pkg, sizeof pkg - 1);
+        r_close(fd);
+    }
+    if (pkg[0] && !strchr(pkg, ':')) {  // main process only
+        char dir[192];
+        snprintf(dir, sizeof dir, fmt, rsys(__NR_getuid) / 100000, pkg);
+        int dfd = r_open(dir, O_RDONLY | O_DIRECTORY);
+        if (dfd >= 0) {
+            rm_tree(dfd, web, 0);
+            rm_tree(dfd, cache, 0);
+            r_close(dfd);
         }
     }
     rsys(__NR_exit_group, 0);
@@ -297,7 +316,6 @@ bool jni_failed(JNIEnv *env) {
 #endif
 
 JavaVM *g_vm = nullptr;
-jobject g_ctx = nullptr;     // application context (global ref) for the wipe; set later from Java
 const bool g_full = KC_ROOT; // compile-time: no Java call can switch root checks off
 
 long now_ms() {
@@ -359,8 +377,8 @@ void *watchdog(void *) {
     for (;;) {
         timespec ts{1, 0};  // 1 s, same cadence as iOS
         rsys(__NR_nanosleep, reinterpret_cast<long>(&ts), 0);
-        if (instr() || java_hooked(env)) trip(env, __atomic_load_n(&g_ctx, __ATOMIC_ACQUIRE));  // null ctx: kill, no wipe
-        if (g_full && root_signals()) rsys(__NR_exit_group, 0);  // root found later: silent kill, as before
+        if (instr() || java_hooked(env)) trip();  // Frida/hook: end session + kill
+        if (g_full && root_signals()) trip();  // root found later: end session + kill, same as at launch
         timespec completed{};
         if (clock_gettime(CLOCK_MONOTONIC, &completed) == 0) {
             const int64_t ms = int64_t(completed.tv_sec) * 1000 + completed.tv_nsec / 1000000;
@@ -390,19 +408,13 @@ bool start_watchdog() {
     return __atomic_load_n(&started, __ATOMIC_ACQUIRE);
 }
 
-// Java side only hands over the context for the wipe; it cannot stop or weaken the watchdog.
-jboolean JNICALL n_start(JNIEnv *env, jclass, jobject ctx, jboolean full, jobjectArray classes) {
+// Java side only hands over the classes to watch; it cannot stop or weaken the watchdog.
+jboolean JNICALL n_start(JNIEnv *env, jclass, jobject, jboolean full, jobjectArray classes) {
     if (full && root_signals()) return JNI_FALSE;
     for (jsize i = 0, n = classes ? env->GetArrayLength(classes) : 0; i < n; i++) {
         jobject c = env->GetObjectArrayElement(classes, i);
         watch_class(env, c);
         env->DeleteLocalRef(c);
-    }
-    if (!__atomic_load_n(&g_ctx, __ATOMIC_ACQUIRE)) {
-        jobject ref = env->NewGlobalRef(ctx);
-        jobject expected = nullptr;
-        if (ref && !__atomic_compare_exchange_n(&g_ctx, &expected, ref, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-            env->DeleteGlobalRef(ref);
     }
     return start_watchdog() && g_full == (full == JNI_TRUE);
 }
@@ -413,14 +425,61 @@ jboolean JNICALL n_allowed(JNIEnv *, jclass, jboolean full) {
     return !g_full || root_signals() == 0;
 }
 
-// Per-request guard: wipe + kill inline on detection, return nothing (no boolean for a hook to flip).
+// Per-request guard: end session + kill inline on detection, return nothing (no boolean for a hook to flip).
 // Throttled to one scan a second; the scan walks /proc so running it on every asset would cost.
-void JNICALL n_guard(JNIEnv *env, jclass, jobject ctx) {
+void JNICALL n_guard(JNIEnv *env, jclass, jobject) {
     static long last = 0;
     long t = now_ms();
     if (t - __atomic_load_n(&last, __ATOMIC_RELAXED) < 1000) return;
     __atomic_store_n(&last, t, __ATOMIC_RELAXED);
-    if (instr() || java_hooked(env)) trip(env, ctx);
+    if (instr() || java_hooked(env)) trip();
+}
+
+#ifndef KC_URL
+#error "KC_URL (PWA start URL) must be set from app/build.gradle.kts"
+#endif
+
+// Keystream shared with EnvGuard.mask() in Kotlin: keep both identical (EnvGuardMaskTest pins a vector).
+// ponytail: SplitMix64, obfuscation-grade, not crypto (the seed is in the DEX too). It only forces a
+// forged libkc to reimplement this instead of returning a constant. Real fix: server-verified attestation.
+constexpr uint64_t kMaskSeed = 0x2F6A9C13D5E7B481ull;
+uint64_t mix64(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+// The PWA start URL exists only here (XOR-encoded) and leaves masked with the caller's fresh nonce,
+// and only when the checks pass. Skipped / stubbed natives (the VAPT bypass) cannot hand Java a URL
+// that unmasks to an ekincare https address, so the app has nothing to load.
+jbyteArray JNICALL n_url(JNIEnv *env, jclass, jbyteArray nonce) {
+    DEC(url, KC_URL);
+    const jsize n = static_cast<jsize>(strlen(url));
+    bool clean = nonce && env->GetArrayLength(nonce) >= 16;
+#if KC_ENFORCE
+    clean = clean && __atomic_load_n(&started, __ATOMIC_ACQUIRE) && !instr() && !java_hooked(env) &&
+            !(g_full && root_signals());
+#endif
+    uint8_t out[256] = {0};
+    if (n > static_cast<jsize>(sizeof out)) return nullptr;
+    if (clean) {
+        jbyte nb[64];
+        jsize nl = env->GetArrayLength(nonce);
+        if (nl > 64) nl = 64;
+        env->GetByteArrayRegion(nonce, 0, nl, nb);
+        uint64_t s = kMaskSeed;
+        for (jsize i = 0; i < nl; i++) s = mix64(s ^ static_cast<uint8_t>(nb[i]));
+        for (jsize i = 0; i < n; i++) {
+            s += 0x9E3779B97F4A7C15ull;
+            out[i] = static_cast<uint8_t>(url[i] ^ static_cast<uint8_t>(mix64(s)));
+        }
+    } else {
+        rsys(__NR_getrandom, reinterpret_cast<long>(out), n, 0);  // same length, never a URL
+    }
+    memset(url, 0, sizeof url);
+    jbyteArray r = env->NewByteArray(n);
+    if (r) env->SetByteArrayRegion(r, 0, n, reinterpret_cast<const jbyte *>(out));
+    return r;
 }
 
 }  // namespace
@@ -436,6 +495,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
     DEC(m4, "d");
     DEC(m5, "lastPass");
     DEC(s5, "()J");
+    DEC(m6, "e");
+    DEC(s6, "([B)[B");
     DEC(s4, "(Z)Z");
     DEC(s1, "()I");
     DEC(s2, "(Landroid/content/Context;Z[Ljava/lang/Class;)Z");
@@ -446,7 +507,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
                             {m2, s2, reinterpret_cast<void *>(n_start)},
                             {m3, s3, reinterpret_cast<void *>(n_guard)},
                             {m4, s4, reinterpret_cast<void *>(n_allowed)},
-                            {m5, s5, reinterpret_cast<void *>(last_completed_pass)}};
+                            {m5, s5, reinterpret_cast<void *>(last_completed_pass)},
+                            {m6, s6, reinterpret_cast<void *>(n_url)}};
     // One at a time: if R8 ever strips an unused native from N, only that method is missing.
     // Registering all at once would fail the whole library, and EnvGuard treats a library that
     // fails to load as tampering (wipe + kill) - that killed the VAPT build on a clean phone.
@@ -477,7 +539,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
     }
 #if KC_ENFORCE
     // Check at library load, before any Activity or Java check: Frida already inside = die now.
-    if (instr()) rsys(__NR_exit_group, 0);
+    if (instr()) trip();
     start_watchdog();
 #endif
     return JNI_VERSION_1_6;

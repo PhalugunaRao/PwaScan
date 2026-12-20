@@ -7,9 +7,11 @@ import org.junit.Test
 class TrustedPwaTest {
     private val origin = TrustedPwa.origin
 
-    @Test fun acceptsPwaPaths() {
-        assertTrue(TrustedPwa.accepts("$origin/login?next=/"))
-        assertTrue(TrustedPwa.accepts("$origin:443/"))
+    // JVM tests have no libkc, so the start URL is withheld: nothing may be trusted.
+    @Test fun withoutNativeStartUrlNothingIsTrusted() {
+        assertTrue(origin.isEmpty())
+        assertFalse(TrustedPwa.accepts("https://app-test.ekincare.com/login"))
+        assertFalse(TrustedPwa.accepts("https://app.ekincare.com/"))
     }
 
     @Test fun rejectsOtherOriginsAndMalformedUrls() {

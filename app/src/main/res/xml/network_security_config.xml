@@ -9,7 +9,7 @@
     <!--
         Pins = SHA-256 of SubjectPublicKeyInfo, per host: [leaf, Amazon intermediate].
         Either matching is enough, so an ACM leaf renewal survives as long as ACM keeps
-        the same intermediate. Mirrored in com.ekincare.sec.PinGuard.hostPins — update both together.
+        the same intermediate. Mirrored in com.ekincare.sec.PinGuard.pinned() — update both together.
         Refresh: openssl s_client -connect HOST:443 -servername HOST -showcerts
         No automatic expiry. Verify server chains before release and rotate pins before CA changes.
     -->
@@ -99,8 +99,10 @@
         </pin-set>
     </domain-config>
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="false">static.ekincare.com</domain>
-        <!-- Mirror the in-app intermediate and backup CA policy for static resources. -->
+        <!-- Catch-all: apex, static. and every other ekincare.com subdomain not listed above (the more
+             specific entries win), so a WebView POST to any ekincare host is pinned by Chromium too.
+             Same Amazon intermediates + roots as the else branch of PinGuard.pinned(). -->
+        <domain includeSubdomains="true">ekincare.com</domain>
         <pin-set>
             <pin digest="SHA-256">DxH4tt40L+eduF6szpY6TONlxhZhBd+pJ9wbHlQ2fuw=</pin>
             <pin digest="SHA-256">2PapRBB8oK8vWUGt2F5OvDkYXOCXOU4aHTiHNiWJbcs=</pin>

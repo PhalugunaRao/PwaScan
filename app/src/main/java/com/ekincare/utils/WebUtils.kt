@@ -8,15 +8,8 @@ import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.Toast
 
-fun initialLoadUrl(): String {
-    // You have to update url URl
-    //return "https://app-test.ekincare.com/"
-    return "https://app-test.ekincare.com/"
-
-   // return "https://pr-4707.dbxtbhegnbvf3.amplifyapp.com"
-   // return "https://app.ekincare.com/"
-
-}
+// The URL is set in app/build.gradle.kts (KC_URL) and lives only in libkc. "" = device checks failed.
+fun initialLoadUrl(): String = com.ekincare.sec.EnvGuard.startUrl()
 
 fun getLocalStorageDeviceId(
     context: Context,

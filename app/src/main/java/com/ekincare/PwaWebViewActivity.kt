@@ -250,6 +250,8 @@ class PwaWebViewActivity : AppCompatActivity() ,
             BootState.Verdict.VERIFIED_BOOT -> Unit
         }
         if (!EnvGuard.ensureWatchdog(this)) endUnsafeSession(unverified = true)
+        // libkc withholds the start URL when its own checks fail or it was stubbed out.
+        if (initialLoadUrl().isEmpty()) endUnsafeSession(unverified = true)
     }
 
     private fun endUnsafeSession(unverified: Boolean = false, clearSession: Boolean = true): Nothing {
@@ -308,7 +310,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             if (!BuildConfig.DEBUG && !SecurityUtils.isSignatureValid(this, SecurityUtils.APP_SIGNATURE_HASHES)) {
                 EnvGuard.closeProcess()
             }
-            EnvGuard.guard(this, deep = true) // Frida/hooks: every release build, wipes + kills on hit
+            EnvGuard.guard(this, deep = true) // Frida/hooks: every release build, ends session + kills on hit
             verifyDeviceAccess()
 
             binding = DataBindingUtil.setContentView(this, R.layout.web_activity)

@@ -1,6 +1,5 @@
 package com.ekincare.sec
 
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Debug
@@ -48,24 +47,26 @@ internal object EnvGuard {
     /**
      * Frida / hook / debugger check. Runs in every release build, ROOT_CHECK on or off (as on iOS):
      * pinning is meaningless once instrumentation is inside the process.
-     * No return value: on detection it wipes app data and kills the process right here.
+     * No return value: on detection it ends the session and kills the process right here.
      * deep = also run the Kotlin /proc scans (launch, resume); per-request callers use the cheap native scan only.
      */
     fun guard(ctx: Context, deep: Boolean = false) {
         if (BuildConfig.DEBUG) return // debug builds: debugger / emulator must keep working
         if (!nativeLoaded) trip(ctx) // libkc.so stripped from a release APK = tampered
-        N.c(ctx.applicationContext) // wipes + kills inside native on detection
+        N.c(ctx.applicationContext) // ends session + kills inside native on detection
         if (deep && (hookFrameworkLoaded() || fridaPresent() || Debug.isDebuggerConnected())) trip(ctx)
     }
 
-    // Same response as iOS: drop the session (prefs, cookies, WebView storage, DBs, cache), then die.
+    // Block + end the session, same as native trip(): delete the WebView profile (PWA cookies,
+    // localStorage, IndexedDB, service worker) and the HTTP cache, keep other app data, then die.
     private fun trip(ctx: Context) {
-        runCatching { (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).clearApplicationUserData() }
+        runCatching { File(ctx.dataDir, "app_webview").deleteRecursively() }
+        runCatching { ctx.cacheDir.deleteRecursively() }
         Process.killProcess(Process.myPid())
         exitProcess(0)
     }
 
-    /** Native watchdog, every 1 s: Frida/hooks always (wipe + kill); root too in ROOT_CHECK builds (silent kill). */
+    /** Native watchdog, every 1 s: Frida/hooks always (end session + kill); root too in ROOT_CHECK builds (silent kill). */
     @Synchronized
     fun ensureWatchdog(ctx: Context): Boolean =
         BuildConfig.DEBUG || (nativeLoaded && runCatching {
@@ -101,7 +102,36 @@ internal object EnvGuard {
             N.d(BuildConfig.ROOT_CHECK)
         }.getOrDefault(false)
         if (!allowed) closeProcess()
-        return true
+        return allowed // if closeProcess is ever neutralised, callers still block
+
+    }
+
+    /**
+     * PWA start URL, from libkc only, unmasked with a fresh nonce. "" when libkc is missing, stubbed
+     * or its checks fail: the app then has no URL to load, instead of trusting a patchable boolean.
+     */
+    fun startUrl(): String {
+        val nonce = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val masked = runCatching { N.e(nonce) }.getOrNull() ?: return ""
+        val url = String(mask(nonce, masked), Charsets.UTF_8)
+        val host = okhttp3.HttpUrl.parse(url)?.host() ?: return ""
+        return if (PinGuard.validTarget(url, host)) url else ""
+    }
+
+    // Same keystream as n_url() in native.cpp (SplitMix64 seeded by the nonce). XOR: masks and unmasks.
+    internal fun mask(nonce: ByteArray, data: ByteArray): ByteArray {
+        var s = 0x2F6A9C13D5E7B481L
+        for (b in nonce) s = mix64(s xor (b.toLong() and 0xff))
+        return ByteArray(data.size) { i ->
+            s += -0x61c8864680b583ebL // 0x9E3779B97F4A7C15
+            (data[i].toInt() xor mix64(s).toInt()).toByte()
+        }
+    }
+
+    private fun mix64(x: Long): Long {
+        var z = (x xor (x ushr 30)) * -0x40a7b892e31b1a47L // 0xBF58476D1CE4E5B9
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L // 0x94D049BB133111EB
+        return z xor (z ushr 31)
     }
 
     // Callable from WebView, service worker and OkHttp threads. Do not erase user data

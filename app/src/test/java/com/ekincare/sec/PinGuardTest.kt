@@ -41,39 +41,29 @@ class PinGuardTest {
         }
     }
 
-    @Test fun nativeClientsRejectUnrelatedTrustedKeyForEveryConfiguredHost() {
-        if (!com.ekincare.BuildConfig.SSL_PINNING) return
-        val pinner = PinGuard.clientBuilder().build().certificatePinner()
+    private val hosts = listOf("app.ekincare.com", "www.ekincare.com", "ironman.ekincare.com", "staging.ekincare.com",
+        "app-test.ekincare.com", "static.ekincare.com", "ekincare.com", "new.ekincare.com")
+
+    @Test fun rejectsUnrelatedTrustedRootForEveryHost() {
         val factory = javax.net.ssl.TrustManagerFactory.getInstance(
             javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()
         )
         factory.init(null as java.security.KeyStore?)
         val manager = factory.trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().first()
-        val unrelated = manager.acceptedIssuers.first { cert ->
-            cert.issuerX500Principal == cert.subjectX500Principal &&
-                PinGuard.hostPins.values.none { okhttp3.CertificatePinner.pin(cert).removePrefix("sha256/") in it }
-        }
-        for (host in PinGuard.hostPins.keys) {
-            try {
-                pinner.check(host, listOf(unrelated))
-                org.junit.Assert.fail("No OkHttp pins for $host")
-            } catch (error: javax.net.ssl.SSLPeerUnverifiedException) {
-                assertTrue(error.message.orEmpty().contains("Certificate pinning failure"))
-            }
-        }
+        val unrelated = manager.acceptedIssuers.first { it.issuerX500Principal.name.contains("DigiCert") }
+        for (host in hosts) assertFalse(host, PinGuard.chainPinned(host, listOf(unrelated)))
     }
 
-    @Test fun appTestHasLeafIntermediateAndAmazonRoots() {
-        val pins = PinGuard.hostPins.getValue("app-test.ekincare.com")
-        org.junit.Assert.assertEquals(6, pins.size)
-        assertTrue("DbVD8yLuKL8BwQQ8+YQ//UX2phOmSTv1q3t91C1hSww=" in pins)
-        assertTrue("G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=" in pins)
+    @Test fun appTestHasLeafAndIntermediateOnly() {
+        assertTrue(PinGuard.pinned("app-test.ekincare.com", "DbVD8yLuKL8BwQQ8+YQ//UX2phOmSTv1q3t91C1hSww="))
+        assertTrue(PinGuard.pinned("APP-TEST.ekincare.com.", "G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c="))
+        assertFalse(PinGuard.pinned("app-test.ekincare.com", "axypqta09WHsZkkRi++3RAFpFbKY6l/GRRpY5nb2Jjk="))
+        assertFalse(PinGuard.pinned("app-test.ekincare.com", "4wWgzX9Ni27I+zWN14+0mN+imBtGqyTxn7BIw9TU+X4=")) // VAPT proxy key
     }
 
     // An ACM renewal can move to another Amazon intermediate; the root pin keeps the app working.
     @Test fun everyHostSurvivesIntermediateRotation() {
-        val amazonRoot1 = "++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI="
-        for ((host, pins) in PinGuard.hostPins) assertTrue("$host lacks Amazon Root CA 1", amazonRoot1 in pins)
+        for (host in hosts) assertTrue("$host lacks Amazon Root CA 1", PinGuard.pinned(host, "++MBgDH5WGvL9Bcn5Be30cRcL0f5O+NyoXuWtQdX1aI="))
     }
 
     @Test fun missingPeerCertificatesFailClosed() {

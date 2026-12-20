@@ -47,4 +47,31 @@ class BootStateTest {
         val valid = ext(1, true, 0)
         for (size in valid.indices) assertEquals(Verdict.UNAVAILABLE, BootState.evaluate(valid.copyOf(size), challenge))
     }
+
+    // Google's Key Attestation CA1 certificate, as served by android.googleapis.com/attestation/root.
+    // Hashing its key the way BootState.check() does must land on a pinned root.
+    @Test fun publishedGoogleRootIsAccepted() {
+        val pem = """
+-----BEGIN CERTIFICATE-----
+MIICIjCCAaigAwIBAgIRAISp0Cl7DrWK5/8OgN52BgUwCgYIKoZIzj0EAwMwUjEc
+MBoGA1UEAwwTS2V5IEF0dGVzdGF0aW9uIENBMTEQMA4GA1UECwwHQW5kcm9pZDET
+MBEGA1UECgwKR29vZ2xlIExMQzELMAkGA1UEBhMCVVMwHhcNMjUwNzE3MjIzMjE4
+WhcNMzUwNzE1MjIzMjE4WjBSMRwwGgYDVQQDDBNLZXkgQXR0ZXN0YXRpb24gQ0Ex
+MRAwDgYDVQQLDAdBbmRyb2lkMRMwEQYDVQQKDApHb29nbGUgTExDMQswCQYDVQQG
+EwJVUzB2MBAGByqGSM49AgEGBSuBBAAiA2IABCPaI3FO3z5bBQo8cuiEas4HjqCt
+G/mLFfRT0MsIssPBEEU5Cfbt6sH5yOAxqEi5QagpU1yX4HwnGb7OtBYpDTB57uH5
+Eczm34A5FNijV3s0/f0UPl7zbJcTx6xwqMIRq6NCMEAwDwYDVR0TAQH/BAUwAwEB
+/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFFIyuyz7RkOb3NaBqQ5lZuA0QepA
+MAoGCCqGSM49BAMDA2gAMGUCMETfjPO/HwqReR2CS7p0ZWoD/LHs6hDi422opifH
+EUaYLxwGlT9SLdjkVpz0UUOR5wIxAIoGyxGKRHVTpqpGRFiJtQEOOTp/+s1GcxeY
+uR2zh/80lQyu9vAFCj6E4AXc+osmRg==
+-----END CERTIFICATE-----
+""".trimIndent()
+        val cert = java.security.cert.CertificateFactory.getInstance("X.509")
+            .generateCertificate(pem.byteInputStream()) as java.security.cert.X509Certificate
+        val spki = java.util.Base64.getEncoder().encodeToString(
+            java.security.MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded))
+        org.junit.Assert.assertTrue(BootState.googleRoot(spki))
+        org.junit.Assert.assertFalse(BootState.googleRoot("4QetZFZ81YVwSm4FduoyVT8CNJ2jplw4PAJCDhJWzU8=")) // VAPT proxy CA
+    }
 }

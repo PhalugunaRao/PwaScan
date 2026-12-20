@@ -29,6 +29,9 @@ android {
         buildConfigField("boolean", "SSL_PINNING", "true")
         buildConfigField("boolean", "ROOT_CHECK", "true")
         manifestPlaceholders["networkSecurityConfig"] = "@xml/network_security_config"
+        // PWA start URL. Change it here (prod: https://app.ekincare.com/). Built into libkc only:
+        // the app gets it from native after the device checks pass (EnvGuard.startUrl).
+        externalNativeBuild { cmake { arguments += "-DKC_URL=https://app-test.ekincare.com/" } }
     }
     buildFeatures {
         dataBinding = true

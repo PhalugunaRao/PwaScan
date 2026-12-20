@@ -9,10 +9,11 @@ import java.net.URI
 
 internal object TrustedPwa {
     private val downloads = java.util.concurrent.Executors.newSingleThreadExecutor()
-    val origin = "https://" + URI(initialLoadUrl()).host
+    // "" when libkc withheld the start URL: then nothing is trusted and no bridge is installed.
+    val origin = runCatching { URI(initialLoadUrl()).host }.getOrNull()?.let { "https://$it" } ?: ""
 
     fun accepts(url: String?): Boolean {
-        if (url == null) return false
+        if (url == null || origin.isEmpty()) return false
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
         return uri.scheme.equals("https", true) &&
             (uri.rawAuthority.equals(origin.removePrefix("https://"), true) ||
@@ -20,6 +21,7 @@ internal object TrustedPwa {
     }
 
     fun install(view: WebView, bridge: JavaScriptInterfaceee): Boolean {
+        if (origin.isEmpty()) return false
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
         // addJavascriptInterface exposes native methods to every iframe, including third parties.
         fun listen(name: String, receive: (String) -> Unit) {

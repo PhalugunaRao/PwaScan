@@ -1,1 +1,9 @@
 /build
+
+# Build outputs and R8 reports: never commit APKs/AABs (VAPT test builds have checks disabled)
+/release/
+*.apk
+*.aab
+/mapping.txt
+/seeds.txt
+/usage.txt

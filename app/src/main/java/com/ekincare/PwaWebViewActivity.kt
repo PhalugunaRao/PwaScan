@@ -248,9 +248,12 @@ class PwaWebViewActivity : AppCompatActivity() ,
     private fun verifyDeviceAccess() {
         if (EnvGuard.isCompromised(this)) endUnsafeSession()
         when (EnvGuard.bootVerdict) {
+            // Explicit tamper (unlocked bootloader / failed verified boot) is a strong local signal.
             BootState.Verdict.UNSAFE -> endUnsafeSession(unverified = true)
-            BootState.Verdict.UNAVAILABLE -> endUnsafeSession(unverified = true, clearSession = false)
-            BootState.Verdict.VERIFIED_BOOT -> Unit
+            // UNAVAILABLE is normal on genuine devices: RKP chains omit the self-signed root, older
+            // devices lack a Google-rooted chain. Do not block locally; the server Play Integrity
+            // verdict is the real gate (Attestation / PlayIntegrityGate).
+            BootState.Verdict.UNAVAILABLE, BootState.Verdict.VERIFIED_BOOT -> Unit
         }
         if (!EnvGuard.ensureWatchdog(this)) endUnsafeSession(unverified = true)
         // libkc withholds the start URL when its own checks fail or it was stubbed out.

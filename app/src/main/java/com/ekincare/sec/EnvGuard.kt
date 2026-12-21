@@ -125,7 +125,10 @@ internal object EnvGuard {
     fun allowProtectedAccess(ctx: Context): Boolean {
         if (BuildConfig.DEBUG) return true
         requireLiveMonitor()
-        val allowed = nativeLoaded && bootVerdict == BootState.Verdict.VERIFIED_BOOT && runCatching {
+        // Block only on explicit tamper (UNSAFE). UNAVAILABLE is normal on genuine devices whose
+        // attestation chain is not locally verifiable (RKP omits the self-signed root); the server
+        // Play Integrity verdict decides those, not this local check.
+        val allowed = nativeLoaded && bootVerdict != BootState.Verdict.UNSAFE && runCatching {
             guard(ctx)
             N.d(BuildConfig.ROOT_CHECK)
         }.getOrDefault(false)

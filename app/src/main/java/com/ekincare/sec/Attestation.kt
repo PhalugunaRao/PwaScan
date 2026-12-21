@@ -54,6 +54,13 @@ internal object Attestation {
 
     fun isFresh(): Boolean = passedAt != 0L && SystemClock.elapsedRealtime() - passedAt < REFRESH_AFTER_MS
 
+    // Server is not enforcing (log/off): proceed without a pass. The app is usable; the server logs
+    // the failed verdict. A later refresh re-attests, so enforcing again takes effect within one cycle.
+    private fun softPass(): Result {
+        passedAt = SystemClock.elapsedRealtime()
+        return Result.PASSED
+    }
+
     @Synchronized
     fun attest(context: Context): Result {
         passedAt = 0L
@@ -64,6 +71,10 @@ internal object Attestation {
                 JSONObject(response.body()!!.string())
             }
             val nonce = challenge.getString("nonce")
+            // Whether the server refuses requests without a pass. Default true (fail closed) if a
+            // server does not send it. When false (log/off mode) a failed verdict must not lock the
+            // user out: the server is only observing, so the app proceeds without a pass.
+            val enforce = challenge.optBoolean("enforce", true)
             val form = FormBody.Builder().add("nonce", nonce)
             // Older servers accept the nonce alone. The upgraded server always requires proof.
             val proof = if (challenge.optBoolean("key_attestation")) KeyProof.generate(nonce) else null
@@ -92,10 +103,12 @@ internal object Attestation {
                         Result.PASSED
                     }
                     403 -> {
+                        if (!enforce) return softPass()
                         val code = runCatching { JSONObject(response.body()!!.string()).optString("error_code") }.getOrNull()
                         if (code == "device_blocked") Result.BLOCKED else Result.REFUSED
                     }
-                    else -> Result.FAILED
+                    // 422/503 etc: unavailable or bad request, not a failed verdict.
+                    else -> if (enforce) Result.FAILED else softPass()
                 }
             }
         } catch (_: Exception) {

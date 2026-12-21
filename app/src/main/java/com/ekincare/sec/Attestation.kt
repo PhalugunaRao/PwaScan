@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Proves to the server that this is the Play-installed ekincare app on a device that passes
- * Google's integrity checks. The server checks Google's verdict and answers with a one-hour
+ * Google's integrity checks. The server checks Google's verdict and answers with a 15-minute
  * pass cookie, which the WebView then sends on every API call (backend: V2::IntegrityController,
  * PlayIntegrityGate). The server, not the app, decides whether a request without a pass is refused.
  *
@@ -36,7 +36,7 @@ internal object Attestation {
 
     private const val CLOUD_PROJECT_NUMBER = 1006237285130L // Play Console > App integrity; not a secret
     private const val TIMEOUT_SECONDS = 15L
-    private val REFRESH_AFTER_MS = TimeUnit.MINUTES.toMillis(50) // server pass lasts 60
+    private val REFRESH_AFTER_MS = TimeUnit.MINUTES.toMillis(12) // server pass lasts 15 (PlayIntegrityGate::PASS_TTL)
     private const val REUSE_MS = 30_000L // a burst of 401s shares one attestation
 
     @Volatile private var provider: StandardIntegrityTokenProvider? = null

@@ -1,6 +1,5 @@
 package com.ekincare.utils
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.net.http.SslError
 import android.webkit.CookieManager
@@ -17,11 +16,11 @@ import com.ekincare.sec.PinGuard
 import okhttp3.Request
 import java.io.IOException
 
-class ReusableWebViewClient(private val context: Context) : WebViewClient() {
+class ReusableWebViewClient(private val context: PwaWebViewActivity) : WebViewClient() {
 
     private val okHttpClient = PinGuard.clientBuilder()
         .addNetworkInterceptor { chain ->
-            if (!EnvGuard.allowProtectedAccess(context)) throw IOException("Device security check failed")
+            if (!context.canAccessPwa() || !EnvGuard.allowProtectedAccess(context)) throw IOException("Device security check failed")
             chain.proceed(chain.request())
         }
         .build()
@@ -38,7 +37,7 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
         // Frida/hook check on every request to our servers (as iOS does per pinned connection).
         // Wipes app data and kills the process inside native on detection; throttled to once a second.
         if (ours) {
-            if (!EnvGuard.allowProtectedAccess(context)) return blockedResponse()
+            if (!context.canAccessPwa() || !EnvGuard.allowProtectedAccess(context)) return blockedResponse()
             if (BuildConfig.SSL_PINNING && !request.url.scheme.equals("https", true)) return blockedResponse()
         }
 
@@ -59,7 +58,7 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
     internal fun download(url: String): okhttp3.Response {
         val builder = Request.Builder().url(url)
         val target = builder.build().url()
-        if (!target.isHttps || !PinGuard.validTarget(url, target.host()) ||
+        if (!context.canAccessPwa() || !target.isHttps || !PinGuard.validTarget(url, target.host()) ||
             !EnvGuard.allowProtectedAccess(context)) throw IOException("Download denied")
         CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
         return okHttpClient.newCall(builder.build()).execute()
@@ -189,8 +188,6 @@ class ReusableWebViewClient(private val context: Context) : WebViewClient() {
         description: String?,
         failingUrl: String?,
     ) {
-        if (context is PwaWebViewActivity) {
-            context.handleError()
-        }
+        context.handleError()
     }
 }

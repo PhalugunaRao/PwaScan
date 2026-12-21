@@ -1,5 +1,6 @@
 package com.ekincare
 
+import androidx.lifecycle.lifecycleScope
 import android.Manifest
 import android.content.Intent
 import androidx.databinding.DataBindingUtil
@@ -158,9 +159,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             // Re-check: Frida/hooks are often attached after launch.
             EnvGuard.guard(this, deep = true)
             verifyDeviceAccess()
-            if (!Attestation.isFresh()) {
-                CoroutineScope(Dispatchers.IO).launch { Attestation.attest(this@PwaWebViewActivity) }
-            }
+            if (!isFinishing) verifyBeforeAccess()
             if (!BuildConfig.DEBUG) {
                 EnvGuard.setForeground(true)
                 monitorHandler.removeCallbacks(monitorCheck)
@@ -388,12 +387,8 @@ class PwaWebViewActivity : AppCompatActivity() ,
                 })
                 val target = deeplinkUrl ?: appLinkData?.toString()
                 val start = target?.takeIf(TrustedPwa::accepts) ?: initialLoadUrl()
-                // Get the Play Integrity pass before the PWA's first API call. The result is not acted
-                // on here: the server decides whether a request without a pass is refused (reattest).
-                CoroutineScope(Dispatchers.Main).launch {
-                    withContext(Dispatchers.IO) { Attestation.attest(this@PwaWebViewActivity) }
-                    binding.webviewPwa.loadUrl(start)
-                }
+                pendingUrl = start
+                visibility = View.INVISIBLE
                 setDownloadListener(
                     ReusableDownloadListener(
                         this@PwaWebViewActivity,
@@ -408,7 +403,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
 
             binding.refresh.setOnClickListener {
                 if (NetworkUtil.isNetworkAvailable(this)) {
-                    binding.webviewPwa.reload()
+                    if (canAccessPwa()) webView.reload() else navigate(initialLoadUrl())
                     CoroutineScope(Dispatchers.Main).launch {
                         delay(1000)
                         binding.noConnectionLayout.remove()
@@ -440,7 +435,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
 
         private suspend fun loadUrlData(url: String) {
             withContext(Dispatchers.Main) {
-                binding.webviewPwa.loadUrl(url.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
+                navigate(url.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
             }
         }
 
@@ -448,7 +443,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             runOnUiThread {
                 binding.webviewPwa.clearCache(true)
                 binding.webviewPwa.clearHistory()
-                binding.webviewPwa.loadUrl(initialLoadUrl())
+                navigate(initialLoadUrl())
             }
         }
         fun getWebView(): WebView {
@@ -459,6 +454,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             if (event.action == KeyEvent.ACTION_DOWN) {
                 when (keyCode) {
                     KeyEvent.KEYCODE_BACK -> {
+                        if (!canAccessPwa()) return super.onKeyDown(keyCode, event)
                         if (binding.webviewPwa.canGoBack()) {
                             binding.webviewPwa.goBack()
                         } else {
@@ -503,7 +499,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
         }
 
         override fun onNativewMethod(data: String?) {
-            if (!TrustedPwa.accepts(webView.url) || !EnvGuard.allowProtectedAccess(this)) return
+            if (!canAccessPwa() || !TrustedPwa.accepts(webView.url) || !EnvGuard.allowProtectedAccess(this)) return
             webViewMethodHandler.handleOnNativeMethod(this, data)
         }
 
@@ -514,13 +510,89 @@ class PwaWebViewActivity : AppCompatActivity() ,
          * for a fresh one and retries once it hears back. A failed Google verdict ends the session.
          */
         fun reattest() {
-            CoroutineScope(Dispatchers.Main).launch {
-                val result = withContext(Dispatchers.IO) { Attestation.attest(this@PwaWebViewActivity) }
-                if (result == Attestation.Result.REFUSED) endUnsafeSession(unverified = true)
-                val reply = JSONObject().put("action", "reattested")
-                    .put("payload", JSONObject().put("ok", result == Attestation.Result.PASSED))
-                JavaScriptEvaluator.evaluateJavascript(binding.webviewPwa, JavaScriptCodeBuilder.buildCode2(reply.toString()))
+            runOnUiThread {
+                replyPending = true
+                verifyBeforeAccess(force = true)
             }
+        }
+
+        private var pendingUrl: String? = null
+        private var replyPending = false
+        private var checking = false
+        private var retryDialog: android.app.AlertDialog? = null
+        private var renewal: kotlinx.coroutines.Job? = null
+        @Volatile private var verified = false
+
+        internal fun canAccessPwa() = BuildConfig.DEBUG || (verified && Attestation.isFresh())
+
+        private fun navigate(url: String) {
+            pendingUrl = url
+            verifyBeforeAccess()
+        }
+
+        private fun verifyBeforeAccess(force: Boolean = false) {
+            if (checking || retryDialog != null || isFinishing || isDestroyed) return
+            if (BuildConfig.DEBUG || (!force && canAccessPwa())) {
+                allowNavigation()
+                return
+            }
+            checking = true
+            verified = false
+            renewal?.cancel()
+            webView.visibility = View.INVISIBLE
+            webView.onPause()
+            findViewById<android.widget.ProgressBar>(R.id.verification_progress).visibility = View.VISIBLE
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { Attestation.attest(applicationContext) }
+                checking = false
+                if (isFinishing || isDestroyed) return@launch
+                findViewById<android.widget.ProgressBar>(R.id.verification_progress).visibility = View.GONE
+                when (result) {
+                    Attestation.Result.PASSED -> {
+                        verified = true
+                        allowNavigation()
+                        renewal = lifecycleScope.launch {
+                            delay(Attestation.refreshInMs())
+                            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                                verifyBeforeAccess(force = true)
+                            }
+                        }
+                    }
+                    Attestation.Result.REFUSED -> endUnsafeSession(unverified = true)
+                    Attestation.Result.FAILED -> {
+                        retryDialog = android.app.AlertDialog.Builder(this@PwaWebViewActivity)
+                            .setMessage(R.string.integrity_unavailable)
+                            .setCancelable(false)
+                            .setPositiveButton(R.string.integrity_retry) { _, _ ->
+                                retryDialog = null
+                                verifyBeforeAccess(force = true)
+                            }
+                            .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+                            .show()
+                    }
+                }
+            }
+        }
+
+        private fun allowNavigation() {
+            webView.onResume()
+            webView.visibility = View.VISIBLE
+            if (replyPending) {
+                replyPending = false
+                val reply = JSONObject().put("action", "reattested")
+                    .put("payload", JSONObject().put("ok", true))
+                JavaScriptEvaluator.evaluateJavascript(webView, JavaScriptCodeBuilder.buildCode2(reply.toString()))
+            }
+            pendingUrl?.let {
+                pendingUrl = null
+                webView.loadUrl(it)
+            }
+        }
+
+        override fun onDestroy() {
+            verified = false
+            retryDialog?.dismiss()
+            super.onDestroy()
         }
 
         fun startPayment(paymentData: PaymentResponseData) {

@@ -37,7 +37,7 @@ internal object Attestation {
     private const val CLOUD_PROJECT_NUMBER = 1006237285130L // Play Console > App integrity; not a secret
     private const val TIMEOUT_SECONDS = 15L
     private val REFRESH_AFTER_MS = TimeUnit.MINUTES.toMillis(12) // server pass lasts 15 (PlayIntegrityGate::PASS_TTL)
-    private const val REUSE_MS = 30_000L // a burst of 401s shares one attestation
+
 
     @Volatile private var provider: StandardIntegrityTokenProvider? = null
     @Volatile private var passedAt = 0L
@@ -49,11 +49,13 @@ internal object Attestation {
             .build()
     }
 
+    fun refreshInMs() = (passedAt + REFRESH_AFTER_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+
     fun isFresh(): Boolean = passedAt != 0L && SystemClock.elapsedRealtime() - passedAt < REFRESH_AFTER_MS
 
     @Synchronized
     fun attest(context: Context): Result {
-        if (passedAt != 0L && SystemClock.elapsedRealtime() - passedAt < REUSE_MS) return Result.PASSED
+        passedAt = 0L
         if (!EnvGuard.allowProtectedAccess(context)) return Result.FAILED
         return try {
             val nonce = call("challenge", FormBody.Builder().build()).use { response ->
@@ -64,8 +66,13 @@ internal object Attestation {
             call("verify", FormBody.Builder().add("nonce", nonce).add("token", token).build()).use { response ->
                 when (response.code()) {
                     200 -> {
+                        if (JSONObject(response.body()!!.string()).get("ok") != true) return Result.FAILED
+                        val header = response.headers("Set-Cookie").singleOrNull {
+                            PassCookie.valid(it, response.request().url(), System.currentTimeMillis())
+                        } ?: return Result.FAILED
                         val cookies = CookieManager.getInstance()
-                        response.headers("Set-Cookie").forEach { cookies.setCookie(BuildConfig.API_URL, it) }
+                        cookies.setCookie(BuildConfig.API_URL, header)
+                        if (!PassCookie.installed(header, cookies.getCookie(BuildConfig.API_URL))) return Result.FAILED
                         cookies.flush()
                         passedAt = SystemClock.elapsedRealtime()
                         Result.PASSED

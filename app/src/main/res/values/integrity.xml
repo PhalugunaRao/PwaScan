@@ -1,0 +1,4 @@
+<resources>
+    <string name="integrity_unavailable">We couldn’t verify this device. Check your connection and Google Play services, then try again.</string>
+    <string name="integrity_retry">Retry</string>
+</resources>

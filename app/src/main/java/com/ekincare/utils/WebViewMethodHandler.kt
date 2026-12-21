@@ -139,6 +139,8 @@ class WebViewMethodHandler {
                 activity.startPayment(paymentData)
             }
 
+            payloadData.first.equals("reattest", true) -> activity.reattest()
+
             payloadData.first.equals("nativeShare", true) -> {
                 val share = Intent(Intent.ACTION_SEND)
                 share.type = "text/plain"

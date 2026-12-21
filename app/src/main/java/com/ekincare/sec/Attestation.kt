@@ -1,0 +1,110 @@
+package com.ekincare.sec
+
+import android.content.Context
+import android.os.SystemClock
+import android.webkit.CookieManager
+import com.ekincare.BuildConfig
+import com.google.android.gms.tasks.Tasks
+import com.google.android.play.core.integrity.IntegrityManagerFactory
+import com.google.android.play.core.integrity.StandardIntegrityManager.PrepareIntegrityTokenRequest
+import com.google.android.play.core.integrity.StandardIntegrityManager.StandardIntegrityTokenProvider
+import com.google.android.play.core.integrity.StandardIntegrityManager.StandardIntegrityTokenRequest
+import okhttp3.FormBody
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * Proves to the server that this is the Play-installed ekincare app on a device that passes
+ * Google's integrity checks. The server checks Google's verdict and answers with a one-hour
+ * pass cookie, which the WebView then sends on every API call (backend: V2::IntegrityController,
+ * PlayIntegrityGate). The server, not the app, decides whether a request without a pass is refused.
+ *
+ * attest() blocks: call it off the main thread.
+ */
+internal object Attestation {
+
+    enum class Result {
+        PASSED,
+
+        /** Google's verdict failed: not the Play app, or the device fails integrity. */
+        REFUSED,
+
+        /** Could not get a verdict (network, Play services, server). Says nothing about the device. */
+        FAILED,
+    }
+
+    private const val CLOUD_PROJECT_NUMBER = 1006237285130L // Play Console > App integrity; not a secret
+    private const val TIMEOUT_SECONDS = 15L
+    private val REFRESH_AFTER_MS = TimeUnit.MINUTES.toMillis(50) // server pass lasts 60
+    private const val REUSE_MS = 30_000L // a burst of 401s shares one attestation
+
+    @Volatile private var provider: StandardIntegrityTokenProvider? = null
+    @Volatile private var passedAt = 0L
+
+    private val client by lazy {
+        PinGuard.clientBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun isFresh(): Boolean = passedAt != 0L && SystemClock.elapsedRealtime() - passedAt < REFRESH_AFTER_MS
+
+    @Synchronized
+    fun attest(context: Context): Result {
+        if (passedAt != 0L && SystemClock.elapsedRealtime() - passedAt < REUSE_MS) return Result.PASSED
+        if (!EnvGuard.allowProtectedAccess(context)) return Result.FAILED
+        return try {
+            val nonce = call("challenge", FormBody.Builder().build()).use { response ->
+                if (!response.isSuccessful) return Result.FAILED
+                JSONObject(response.body()!!.string()).getString("nonce")
+            }
+            val token = requestToken(context, nonce)
+            call("verify", FormBody.Builder().add("nonce", nonce).add("token", token).build()).use { response ->
+                when (response.code()) {
+                    200 -> {
+                        val cookies = CookieManager.getInstance()
+                        response.headers("Set-Cookie").forEach { cookies.setCookie(BuildConfig.API_URL, it) }
+                        cookies.flush()
+                        passedAt = SystemClock.elapsedRealtime()
+                        Result.PASSED
+                    }
+                    403 -> Result.REFUSED
+                    else -> Result.FAILED
+                }
+            }
+        } catch (_: Exception) {
+            Result.FAILED
+        }
+    }
+
+    private fun call(path: String, body: FormBody): okhttp3.Response {
+        val url = "${BuildConfig.API_URL}/v2/integrity/$path"
+        val host = okhttp3.HttpUrl.parse(url)?.host() ?: throw IllegalStateException("Bad API_URL")
+        check(PinGuard.validTarget(url, host)) { "API_URL is not a pinned host" }
+        return client.newCall(Request.Builder().url(url).post(body).build()).execute()
+    }
+
+    // ponytail: a provider can expire; any failure drops it and prepares once more.
+    private fun requestToken(context: Context, nonce: String): String {
+        val request = StandardIntegrityTokenRequest.builder().setRequestHash(nonce).build()
+        return try {
+            Tasks.await(provider(context).request(request), TIMEOUT_SECONDS, TimeUnit.SECONDS).token()
+        } catch (_: Exception) {
+            provider = null
+            Tasks.await(provider(context).request(request), TIMEOUT_SECONDS, TimeUnit.SECONDS).token()
+        }
+    }
+
+    private fun provider(context: Context): StandardIntegrityTokenProvider = provider ?: Tasks.await(
+        IntegrityManagerFactory.createStandard(context.applicationContext).prepareIntegrityToken(
+            PrepareIntegrityTokenRequest.builder().setCloudProjectNumber(CLOUD_PROJECT_NUMBER).build(),
+        ),
+        TIMEOUT_SECONDS,
+        TimeUnit.SECONDS,
+    ).also { provider = it }
+
+    private inline fun <T> okhttp3.Response.use(block: (okhttp3.Response) -> T): T =
+        try { block(this) } finally { body()?.close() }
+}

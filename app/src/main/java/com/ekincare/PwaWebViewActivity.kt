@@ -49,6 +49,7 @@ import com.ekincare.utils.show
 import com.ekincare.utils.whiteStatus
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
+import com.ekincare.sec.Attestation
 import com.ekincare.sec.EnvGuard
 import com.ekincare.sec.BootState
 import android.webkit.WebResourceResponse
@@ -157,6 +158,9 @@ class PwaWebViewActivity : AppCompatActivity() ,
             // Re-check: Frida/hooks are often attached after launch.
             EnvGuard.guard(this, deep = true)
             verifyDeviceAccess()
+            if (!Attestation.isFresh()) {
+                CoroutineScope(Dispatchers.IO).launch { Attestation.attest(this@PwaWebViewActivity) }
+            }
             if (!BuildConfig.DEBUG) {
                 EnvGuard.setForeground(true)
                 monitorHandler.removeCallbacks(monitorCheck)
@@ -383,7 +387,13 @@ class PwaWebViewActivity : AppCompatActivity() ,
                         pinnedClient.shouldInterceptRequest(null, request)
                 })
                 val target = deeplinkUrl ?: appLinkData?.toString()
-                loadUrl(target?.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
+                val start = target?.takeIf(TrustedPwa::accepts) ?: initialLoadUrl()
+                // Get the Play Integrity pass before the PWA's first API call. The result is not acted
+                // on here: the server decides whether a request without a pass is refused (reattest).
+                CoroutineScope(Dispatchers.Main).launch {
+                    withContext(Dispatchers.IO) { Attestation.attest(this@PwaWebViewActivity) }
+                    binding.webviewPwa.loadUrl(start)
+                }
                 setDownloadListener(
                     ReusableDownloadListener(
                         this@PwaWebViewActivity,
@@ -498,6 +508,20 @@ class PwaWebViewActivity : AppCompatActivity() ,
         }
 
 
+
+        /**
+         * The server refused an API call for lack of a pass (401 attestation_required); the PWA asks
+         * for a fresh one and retries once it hears back. A failed Google verdict ends the session.
+         */
+        fun reattest() {
+            CoroutineScope(Dispatchers.Main).launch {
+                val result = withContext(Dispatchers.IO) { Attestation.attest(this@PwaWebViewActivity) }
+                if (result == Attestation.Result.REFUSED) endUnsafeSession(unverified = true)
+                val reply = JSONObject().put("action", "reattested")
+                    .put("payload", JSONObject().put("ok", result == Attestation.Result.PASSED))
+                JavaScriptEvaluator.evaluateJavascript(binding.webviewPwa, JavaScriptCodeBuilder.buildCode2(reply.toString()))
+            }
+        }
 
         fun startPayment(paymentData: PaymentResponseData) {
             paymentHandler.startPayment(this,paymentData)

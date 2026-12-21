@@ -29,6 +29,7 @@ internal object Attestation {
 
         /** Google's verdict failed: not the Play app, or the device fails integrity. */
         REFUSED,
+        BLOCKED,
 
         /** Could not get a verdict (network, Play services, server). Says nothing about the device. */
         FAILED,
@@ -58,12 +59,25 @@ internal object Attestation {
         passedAt = 0L
         if (!EnvGuard.allowProtectedAccess(context)) return Result.FAILED
         return try {
-            val nonce = call("challenge", FormBody.Builder().build()).use { response ->
+            val challenge = call("challenge", FormBody.Builder().build()).use { response ->
                 if (!response.isSuccessful) return Result.FAILED
-                JSONObject(response.body()!!.string()).getString("nonce")
+                JSONObject(response.body()!!.string())
             }
-            val token = requestToken(context, nonce)
-            call("verify", FormBody.Builder().add("nonce", nonce).add("token", token).build()).use { response ->
+            val nonce = challenge.getString("nonce")
+            val form = FormBody.Builder().add("nonce", nonce)
+            // Older servers accept the nonce alone. The upgraded server always requires proof.
+            val proof = if (challenge.optBoolean("key_attestation")) KeyProof.generate(nonce) else null
+            if (proof != null) {
+                form.add("certificate_chain", proof.chain).add("key_signature", proof.signature)
+            }
+            val requestHash = if (challenge.optBoolean("installation_proof")) {
+                val identity = KeyProof.installation(nonce, requireNotNull(proof).requestHash)
+                form.add("installation_certificate", identity.chain)
+                    .add("installation_key_signature", identity.signature)
+                identity.requestHash
+            } else proof?.requestHash ?: nonce
+            val token = requestToken(context, requestHash)
+            call("verify", form.add("token", token).build()).use { response ->
                 when (response.code()) {
                     200 -> {
                         if (JSONObject(response.body()!!.string()).get("ok") != true) return Result.FAILED
@@ -77,7 +91,10 @@ internal object Attestation {
                         passedAt = SystemClock.elapsedRealtime()
                         Result.PASSED
                     }
-                    403 -> Result.REFUSED
+                    403 -> {
+                        val code = runCatching { JSONObject(response.body()!!.string()).optString("error_code") }.getOrNull()
+                        if (code == "device_blocked") Result.BLOCKED else Result.REFUSED
+                    }
                     else -> Result.FAILED
                 }
             }

@@ -257,7 +257,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
         if (initialLoadUrl().isEmpty()) endUnsafeSession(unverified = true)
     }
 
-    private fun endUnsafeSession(unverified: Boolean = false, clearSession: Boolean = true): Nothing {
+    private fun endUnsafeSession(unverified: Boolean = false, clearSession: Boolean = true, blocked: Boolean = false): Nothing {
         // Cleanup must never prevent termination. The warning lives in a separate process.
         try {
             if (::webView.isInitialized) {
@@ -281,6 +281,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             }
             startActivity(Intent(this, RootedDeviceWarningActivity::class.java)
                 .putExtra("unverified", unverified)
+                .putExtra("device_blocked", blocked)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         } finally {
             android.os.Process.killProcess(android.os.Process.myPid())
@@ -558,6 +559,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
                             }
                         }
                     }
+                    Attestation.Result.BLOCKED -> endUnsafeSession(blocked = true)
                     Attestation.Result.REFUSED -> endUnsafeSession(unverified = true)
                     Attestation.Result.FAILED -> {
                         retryDialog = android.app.AlertDialog.Builder(this@PwaWebViewActivity)

@@ -1,5 +1,6 @@
 package com.ekincare
 
+import androidx.lifecycle.lifecycleScope
 import android.Manifest
 import android.content.Intent
 import androidx.databinding.DataBindingUtil
@@ -49,6 +50,7 @@ import com.ekincare.utils.show
 import com.ekincare.utils.whiteStatus
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
+import com.ekincare.sec.Attestation
 import com.ekincare.sec.EnvGuard
 import com.ekincare.sec.BootState
 import android.webkit.WebResourceResponse
@@ -157,6 +159,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             // Re-check: Frida/hooks are often attached after launch.
             EnvGuard.guard(this, deep = true)
             verifyDeviceAccess()
+            if (!isFinishing) verifyBeforeAccess()
             if (!BuildConfig.DEBUG) {
                 EnvGuard.setForeground(true)
                 monitorHandler.removeCallbacks(monitorCheck)
@@ -245,16 +248,19 @@ class PwaWebViewActivity : AppCompatActivity() ,
     private fun verifyDeviceAccess() {
         if (EnvGuard.isCompromised(this)) endUnsafeSession()
         when (EnvGuard.bootVerdict) {
+            // Explicit tamper (unlocked bootloader / failed verified boot) is a strong local signal.
             BootState.Verdict.UNSAFE -> endUnsafeSession(unverified = true)
-            BootState.Verdict.UNAVAILABLE -> endUnsafeSession(unverified = true, clearSession = false)
-            BootState.Verdict.VERIFIED_BOOT -> Unit
+            // UNAVAILABLE is normal on genuine devices: RKP chains omit the self-signed root, older
+            // devices lack a Google-rooted chain. Do not block locally; the server Play Integrity
+            // verdict is the real gate (Attestation / PlayIntegrityGate).
+            BootState.Verdict.UNAVAILABLE, BootState.Verdict.VERIFIED_BOOT -> Unit
         }
         if (!EnvGuard.ensureWatchdog(this)) endUnsafeSession(unverified = true)
         // libkc withholds the start URL when its own checks fail or it was stubbed out.
         if (initialLoadUrl().isEmpty()) endUnsafeSession(unverified = true)
     }
 
-    private fun endUnsafeSession(unverified: Boolean = false, clearSession: Boolean = true): Nothing {
+    private fun endUnsafeSession(unverified: Boolean = false, clearSession: Boolean = true, blocked: Boolean = false): Nothing {
         // Cleanup must never prevent termination. The warning lives in a separate process.
         try {
             if (::webView.isInitialized) {
@@ -278,6 +284,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             }
             startActivity(Intent(this, RootedDeviceWarningActivity::class.java)
                 .putExtra("unverified", unverified)
+                .putExtra("device_blocked", blocked)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         } finally {
             android.os.Process.killProcess(android.os.Process.myPid())
@@ -383,7 +390,9 @@ class PwaWebViewActivity : AppCompatActivity() ,
                         pinnedClient.shouldInterceptRequest(null, request)
                 })
                 val target = deeplinkUrl ?: appLinkData?.toString()
-                loadUrl(target?.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
+                val start = target?.takeIf(TrustedPwa::accepts) ?: initialLoadUrl()
+                pendingUrl = start
+                visibility = View.INVISIBLE
                 setDownloadListener(
                     ReusableDownloadListener(
                         this@PwaWebViewActivity,
@@ -398,7 +407,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
 
             binding.refresh.setOnClickListener {
                 if (NetworkUtil.isNetworkAvailable(this)) {
-                    binding.webviewPwa.reload()
+                    if (canAccessPwa()) webView.reload() else navigate(initialLoadUrl())
                     CoroutineScope(Dispatchers.Main).launch {
                         delay(1000)
                         binding.noConnectionLayout.remove()
@@ -430,7 +439,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
 
         private suspend fun loadUrlData(url: String) {
             withContext(Dispatchers.Main) {
-                binding.webviewPwa.loadUrl(url.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
+                navigate(url.takeIf(TrustedPwa::accepts) ?: initialLoadUrl())
             }
         }
 
@@ -438,7 +447,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             runOnUiThread {
                 binding.webviewPwa.clearCache(true)
                 binding.webviewPwa.clearHistory()
-                binding.webviewPwa.loadUrl(initialLoadUrl())
+                navigate(initialLoadUrl())
             }
         }
         fun getWebView(): WebView {
@@ -449,6 +458,7 @@ class PwaWebViewActivity : AppCompatActivity() ,
             if (event.action == KeyEvent.ACTION_DOWN) {
                 when (keyCode) {
                     KeyEvent.KEYCODE_BACK -> {
+                        if (!canAccessPwa()) return super.onKeyDown(keyCode, event)
                         if (binding.webviewPwa.canGoBack()) {
                             binding.webviewPwa.goBack()
                         } else {
@@ -493,11 +503,102 @@ class PwaWebViewActivity : AppCompatActivity() ,
         }
 
         override fun onNativewMethod(data: String?) {
-            if (!TrustedPwa.accepts(webView.url) || !EnvGuard.allowProtectedAccess(this)) return
+            if (!canAccessPwa() || !TrustedPwa.accepts(webView.url) || !EnvGuard.allowProtectedAccess(this)) return
             webViewMethodHandler.handleOnNativeMethod(this, data)
         }
 
 
+
+        /**
+         * The server refused an API call for lack of a pass (401 attestation_required); the PWA asks
+         * for a fresh one and retries once it hears back. A failed Google verdict ends the session.
+         */
+        fun reattest() {
+            runOnUiThread {
+                replyPending = true
+                verifyBeforeAccess(force = true)
+            }
+        }
+
+        private var pendingUrl: String? = null
+        private var replyPending = false
+        private var checking = false
+        private var retryDialog: android.app.AlertDialog? = null
+        private var renewal: kotlinx.coroutines.Job? = null
+        @Volatile private var verified = false
+
+        internal fun canAccessPwa() = BuildConfig.DEBUG || (verified && Attestation.isFresh())
+
+        private fun navigate(url: String) {
+            pendingUrl = url
+            verifyBeforeAccess()
+        }
+
+        private fun verifyBeforeAccess(force: Boolean = false) {
+            if (checking || retryDialog != null || isFinishing || isDestroyed) return
+            if (BuildConfig.DEBUG || (!force && canAccessPwa())) {
+                allowNavigation()
+                return
+            }
+            checking = true
+            verified = false
+            renewal?.cancel()
+            webView.visibility = View.INVISIBLE
+            webView.onPause()
+            findViewById<android.widget.ProgressBar>(R.id.verification_progress).visibility = View.VISIBLE
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { Attestation.attest(applicationContext) }
+                checking = false
+                if (isFinishing || isDestroyed) return@launch
+                findViewById<android.widget.ProgressBar>(R.id.verification_progress).visibility = View.GONE
+                when (result) {
+                    Attestation.Result.PASSED -> {
+                        verified = true
+                        allowNavigation()
+                        renewal = lifecycleScope.launch {
+                            delay(Attestation.refreshInMs())
+                            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                                verifyBeforeAccess(force = true)
+                            }
+                        }
+                    }
+                    Attestation.Result.BLOCKED -> endUnsafeSession(blocked = true)
+                    Attestation.Result.REFUSED -> endUnsafeSession(unverified = true)
+                    Attestation.Result.FAILED -> {
+                        retryDialog = android.app.AlertDialog.Builder(this@PwaWebViewActivity)
+                            .setMessage(R.string.integrity_unavailable)
+                            .setCancelable(false)
+                            .setPositiveButton(R.string.integrity_retry) { _, _ ->
+                                retryDialog = null
+                                verifyBeforeAccess(force = true)
+                            }
+                            .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+                            .show()
+                    }
+                }
+            }
+        }
+
+        private fun allowNavigation() {
+            webView.onResume()
+            webView.visibility = View.VISIBLE
+            if (replyPending) {
+                replyPending = false
+                val reply = JSONObject().put("action", "reattested")
+                    .put("payload", JSONObject().put("ok", true))
+                JavaScriptEvaluator.evaluateJavascript(webView, JavaScriptCodeBuilder.buildCode2(reply.toString()))
+            }
+            pendingUrl?.let {
+                pendingUrl = null
+                webView.loadUrl(it)
+            }
+        }
+
+        override fun onDestroy() {
+            verified = false
+            retryDialog?.dismiss()
+            super.onDestroy()
+        }
 
         fun startPayment(paymentData: PaymentResponseData) {
             paymentHandler.startPayment(this,paymentData)

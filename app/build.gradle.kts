@@ -32,6 +32,9 @@ android {
         // PWA start URL. Change it here (prod: https://app.ekincare.com/). Built into libkc only:
         // the app gets it from native after the device checks pass (EnvGuard.startUrl).
         externalNativeBuild { cmake { arguments += "-DKC_URL=https://app-test.ekincare.com/" } }
+        // API the PWA above calls; the app gets its Play Integrity pass here. Change with KC_URL
+        // (prod: https://www.ekincare.com). Must be a pinned host (PinGuard).
+        buildConfigField("String", "API_URL", "\"https://staging.ekincare.com\"")
     }
     buildFeatures {
         dataBinding = true
@@ -110,6 +113,7 @@ dependencies {
     implementation(libs.androidx.activity)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.play.services.location)
+    implementation(libs.play.integrity)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
